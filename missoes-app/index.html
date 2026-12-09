@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
+    <meta name="theme-color" content="#0d1820" />
+    <title>Missões a Dois</title>
+    <link rel="icon" href="./icon.svg" />
+    <link rel="manifest" href="./manifest.webmanifest" />
+  </head>
+  <body>
+    <div id="map"></div>
+
+    <!-- topo: missão ativa -->
+    <header id="hud">
+      <div class="brand"><span class="brand-dot"></span>MISSÕES <b>A DOIS</b></div>
+      <div id="score" class="score" title="Pontos de carinho">❤ <span>0</span></div>
+    </header>
+    <section id="active-card" class="mission-card hidden"></section>
+
+    <!-- modo escolher local -->
+    <div id="pick-banner" class="pick-banner hidden">
+      <span>Toque no mapa para marcar o local</span>
+      <button id="pick-cancel" class="chip">Cancelar</button>
+    </div>
+    <div id="crosshair" class="hidden"></div>
+
+    <!-- botões flutuantes -->
+    <div class="fabs">
+      <button id="btn-locate" class="fab small" aria-label="Minha localização">◎</button>
+      <button id="btn-city" class="fab small" aria-label="Trocar cidade">⇄</button>
+    </div>
+
+    <!-- barra inferior -->
+    <nav id="tabbar">
+      <button data-sheet="list" class="tab"><i>☰</i>Missões<em id="badge" class="hidden">0</em></button>
+      <button data-sheet="create" class="tab main"><i>＋</i>Nova missão</button>
+      <button data-sheet="import" class="tab"><i>⇣</i>Receber</button>
+      <button data-sheet="profile" class="tab"><i>☺</i>Perfil</button>
+    </nav>
+
+    <!-- folhas -->
+    <section id="sheet" class="sheet hidden" aria-modal="true">
+      <div class="sheet-handle"></div>
+      <div id="sheet-body"></div>
+    </section>
+
+    <div id="toast" class="toast hidden"></div>
+    <div id="splash" class="splash hidden"></div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

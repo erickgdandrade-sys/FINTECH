@@ -1,0 +1,12 @@
+{
+  "name": "Missões a Dois",
+  "short_name": "Missões",
+  "description": "Mande seu amor em missões secundárias pela vida real em Criciúma e Içara.",
+  "start_url": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0d1820",
+  "theme_color": "#0d1820",
+  "lang": "pt-BR",
+  "icons": [{ "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }]
+}
