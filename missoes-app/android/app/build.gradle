@@ -32,6 +32,8 @@ android {
 
 dependencies {
     implementation fileTree(include: ['*.jar'], dir: 'libs')
+    // motor JS do serviço em 2º plano (ver scripts/patch-bg-runner.mjs)
+    implementation files('../../node_modules/@capacitor/background-runner/android/src/main/libs/android-js-engine-release.aar')
     implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"
     implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
     implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
