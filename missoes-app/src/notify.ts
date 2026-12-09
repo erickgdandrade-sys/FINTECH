@@ -10,17 +10,22 @@ const RUNNER = "br.sc.missoesadois.bg";
 export async function setupNotifications() {
   if (!native) return;
   try {
+    // canais antigos (sem som próprio): o Android não deixa trocar o som de um canal existente
+    await LocalNotifications.deleteChannel({ id: "lembretes" }).catch(() => {});
+    await LocalNotifications.deleteChannel({ id: "atividade" }).catch(() => {});
     await LocalNotifications.createChannel({
-      id: "lembretes",
+      id: "lembretes_v2",
       name: "Lembretes de tarefas",
+      sound: "notif_reminder.wav",
       description: "Avisos antes do prazo das tarefas",
       importance: 5,
       visibility: 1,
       vibration: true,
     });
     await LocalNotifications.createChannel({
-      id: "atividade",
+      id: "atividade_v2",
       name: "Atividade do casal",
+      sound: "notif_activity.wav",
       description: "Quando seu amor cria, aceita ou conclui algo",
       importance: 4,
       visibility: 1,
@@ -56,7 +61,7 @@ let evtId = 900_000_000;
 export async function notifyNow(title: string, body: string) {
   if (native) {
     await LocalNotifications.schedule({
-      notifications: [{ id: evtId++, title, body, channelId: "atividade", smallIcon: "ic_stat_heart" }],
+      notifications: [{ id: evtId++, title, body, channelId: "atividade_v2", sound: "notif_activity.wav", smallIcon: "ic_stat_heart" }],
     }).catch(() => {});
   } else if ("Notification" in window && Notification.permission === "granted") {
     try {
@@ -82,7 +87,8 @@ export async function syncReminders(items: Item[], myId: string) {
           id: reminderId(it.id, i),
           title: `⏰ ${it.title}`,
           body: `${r.label}${it.note ? " · " + it.note : ""}`,
-          channelId: "lembretes",
+          channelId: "lembretes_v2",
+          sound: "notif_reminder.wav",
           smallIcon: "ic_stat_heart",
           schedule: { at: r.at, allowWhileIdle: true },
           extra: { itemId: it.id },

@@ -76,10 +76,10 @@ addEventListener("checkIn", async (resolve, reject) => {
       else if (it.status === "done") { title = "✅ " + partner + " concluiu"; body = it.title; }
       else if (it.status === "active") { title = "🫡 " + partner + " aceitou"; body = it.title; }
       else { title = "✏️ " + partner + " atualizou"; body = it.title; }
-      notes.push({ id: 800000000 + Math.floor(Math.random() * 90000000), title: title, body: body, channelId: "atividade", smallIcon: "ic_stat_heart" });
+      notes.push({ id: 800000000 + Math.floor(Math.random() * 90000000), title: title, body: body, channelId: "atividade_v2", sound: "notif_activity.wav", smallIcon: "ic_stat_heart" });
     });
     if (notes.length > 5) {
-      notes.splice(4, notes.length - 4, { id: 899999999, title: "💞 Novidades de " + partner, body: "Mais " + (notes.length - 4) + " atualizações. Abra o app!", channelId: "atividade", smallIcon: "ic_stat_heart" });
+      notes.splice(4, notes.length - 4, { id: 899999999, title: "💞 Novidades de " + partner, body: "Mais " + (notes.length - 4) + " atualizações. Abra o app!", channelId: "atividade_v2", sound: "notif_activity.wav", smallIcon: "ic_stat_heart" });
     }
     kvSet("lastSeen", maxSeen);
 
@@ -94,7 +94,7 @@ addEventListener("checkIn", async (resolve, reject) => {
       if (armed[t.id] && new Date(armed[t.id]).getTime() === new Date(t.due_at).getTime()) return;
       reminderTimes(new Date(t.due_at), now).forEach(function (r, i) {
         if (r.at.getTime() <= horizon) {
-          notes.push({ id: reminderId(t.id, i), title: "⏰ " + t.title, body: r.label + (t.note ? " · " + t.note : ""), scheduleAt: r.at, channelId: "lembretes", smallIcon: "ic_stat_heart" });
+          notes.push({ id: reminderId(t.id, i), title: "⏰ " + t.title, body: r.label + (t.note ? " · " + t.note : ""), scheduleAt: r.at, channelId: "lembretes_v2", sound: "notif_reminder.wav", smallIcon: "ic_stat_heart" });
         }
       });
     });

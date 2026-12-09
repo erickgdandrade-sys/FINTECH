@@ -1,16 +1,16 @@
 export const CATEGORIES: Record<string, { icon: string; label: string }> = {
-  cafe: { icon: "☕", label: "Café" },
-  comida: { icon: "🍔", label: "Comida" },
-  mercado: { icon: "🛒", label: "Mercado" },
-  roupa: { icon: "👕", label: "Lavanderia" },
-  farmacia: { icon: "💊", label: "Farmácia" },
-  flores: { icon: "💐", label: "Flores" },
-  doce: { icon: "🍫", label: "Doce" },
-  pacote: { icon: "📦", label: "Buscar algo" },
-  casa: { icon: "🧹", label: "Casa" },
-  conta: { icon: "💳", label: "Pagar conta" },
-  lembrar: { icon: "📝", label: "Lembrete" },
-  outro: { icon: "⭐", label: "Outro" },
+  cafe: { icon: "coffee", label: "Café" },
+  comida: { icon: "hamburger", label: "Comida" },
+  mercado: { icon: "shopping-cart", label: "Mercado" },
+  roupa: { icon: "t-shirt", label: "Lavanderia" },
+  farmacia: { icon: "pill", label: "Farmácia" },
+  flores: { icon: "flower", label: "Flores" },
+  doce: { icon: "cookie", label: "Doce" },
+  pacote: { icon: "package", label: "Buscar algo" },
+  casa: { icon: "broom", label: "Casa" },
+  conta: { icon: "credit-card", label: "Pagar conta" },
+  lembrar: { icon: "note-pencil", label: "Lembrete" },
+  outro: { icon: "star", label: "Outro" },
 };
 
 export const REWARDS = [

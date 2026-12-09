@@ -238,3 +238,24 @@ body.picking #map { cursor: crosshair; }
 @keyframes stamp { from { transform: scale(2.4); opacity: 0; } }
 .splash-sub { font: 500 18px var(--display); text-transform: uppercase; }
 .splash-pts { color: var(--mint); font-weight: 600; }
+
+/* ---------- ícones (Phosphor) ---------- */
+.ic { width: 1em; height: 1em; vertical-align: -0.14em; flex: none; }
+.tab i .ic { width: 22px; height: 22px; }
+.fab .ic { width: 22px; height: 22px; }
+.mk-pin span .ic { width: 19px; height: 19px; color: #fff; display: block; }
+.mk-active .mk-pin span .ic { color: #fff; }
+.mk-heart .ic { width: 11px; height: 11px; }
+.reward b .ic { width: 15px; height: 15px; }
+.card-x .ic { width: 20px; height: 20px; }
+.meta .ic { color: var(--pink2); width: 14px; height: 14px; }
+.meta .due .ic { color: var(--gold); }
+.li-ico .ic { width: 22px; height: 22px; color: var(--pink2); }
+.check .ic { width: 14px; height: 14px; opacity: 0; }
+.check:hover .ic, .check.on .ic, .check.done .ic { opacity: 1; }
+.chip .ic { color: var(--pink2); }
+.chip.on .ic { color: #fff; }
+.btn .ic { width: 18px; height: 18px; }
+.score .ic { width: 14px; height: 14px; }
+.sfx-row { display: flex; flex-wrap: wrap; gap: 6px; }
+.fab { display: grid; place-items: center; color: var(--txt); }

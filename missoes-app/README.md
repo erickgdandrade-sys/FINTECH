@@ -33,6 +33,13 @@ mostra a notificação. O Android pode atrasar esse intervalo para economizar ba
 celular for muito agressivo nisso (Xiaomi, Samsung…), desligue a otimização de bateria
 para o app. Com o app aberto, os avisos chegam na hora.
 
+### Sons e ícones
+
+- Efeitos sonoros próprios, gerados por síntese em `scripts/make-sfx.mjs` (nova missão, aceitar,
+  missão cumprida, chegada ao local, cancelar, vínculo do casal e toques). As notificações do
+  Android também têm som próprio (lembrete e atividade). Dá para desligar em Casal → Sons.
+- Ícones: [Phosphor Icons](https://phosphoricons.com) (licença MIT), lista em `src/icons.ts`.
+
 ## Baixar o APK
 
 Todo push que mexe em `missoes-app/` roda o workflow **Missões a Dois - APK Android**

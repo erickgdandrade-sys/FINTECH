@@ -14,6 +14,8 @@ import { LocalNotifications } from "@capacitor/local-notifications";
 import type { RealtimeChannel } from "@supabase/supabase-js";
 import { CATEGORIES, CITIES, REGION, REWARDS, distanceM, fmtDist } from "./data";
 import { SUPABASE_KEY, SUPABASE_URL, backgroundSession, sb, signIn, signUp, type Item, type Profile } from "./supabase";
+import { ic } from "./icons";
+import { initSfx, play, setSound, soundOn } from "./sfx";
 import { exactAlarms, notifPermission, notifyNow, setupNotifications, syncReminders, tellRunner } from "./notify";
 
 const native = Capacitor.isNativePlatform();
@@ -158,7 +160,10 @@ function subscribe() {
         const gone = items.find((i) => i.id === id);
         items = items.filter((i) => i.id !== id);
         if (activeId === id) activeId = null;
-        if (gone && gone.created_by !== me?.id) notifyNow(`🗑 ${partnerName()} cancelou`, gone.title);
+        if (gone && gone.created_by !== me?.id) {
+          notifyNow(`🗑 ${partnerName()} cancelou`, gone.title);
+          play("cancel");
+        }
       } else {
         const it = p.new as Item;
         const prev = items.find((i) => i.id === it.id);
@@ -179,7 +184,7 @@ function announce(it: Item, prev?: Item) {
   if (!prev) {
     title = `🎯 Nova ${what} de ${who}`;
     if (it.assigned_to === me?.id) {
-      chime([440, 660, 880]);
+      play("new");
       buzz(true);
       activeId = it.id;
       if (body.dataset.view !== "create") closeSheet(); // mostra o card da nova missão
@@ -187,9 +192,15 @@ function announce(it: Item, prev?: Item) {
     }
   } else if (it.status === "done" && prev.status !== "done") {
     title = `✅ ${who} concluiu`;
-    chime([523, 659, 784]);
-  } else if (it.status === "active" && prev.status === "pending") title = `🫡 ${who} aceitou`;
-  else title = `✏️ ${who} atualizou`;
+    play("link");
+  } else if (it.status === "active" && prev.status === "pending") {
+    title = `🫡 ${who} aceitou`;
+    play("accept");
+  } else {
+    title = `✏️ ${who} atualizou`;
+    play("notif_activity");
+  }
+  if (!prev && it.assigned_to !== me?.id) play("notif_activity");
   notifyNow(title, it.title + (it.note && !prev ? ` — ${it.note}` : ""));
   toast(`${title}: ${it.title}`);
 }
@@ -225,8 +236,8 @@ function markerIcon(i: Item) {
     className: "",
     iconSize: [64, 80],
     iconAnchor: [32, 52],
-    html: `<div class="${cls}"><div class="mk-ring"></div><div class="mk-pin"><span>${cat.icon}</span></div>
-      ${forMe(i) && i.created_by !== me?.id ? '<div class="mk-heart">❤</div>' : ""}
+    html: `<div class="${cls}"><div class="mk-ring"></div><div class="mk-pin"><span>${ic(cat.icon)}</span></div>
+      ${forMe(i) && i.created_by !== me?.id ? `<div class="mk-heart">${ic("heart")}</div>` : ""}
       ${dist ? `<div class="mk-dist">${dist}</div>` : ""}</div>`,
   });
 }
@@ -312,7 +323,7 @@ function checkArrival() {
     if (distanceM(pos.lat, pos.lng, i.lat!, i.lng!) <= ARRIVE_RADIUS) {
       arrived.add(i.id);
       buzz(true);
-      chime([660, 880]);
+      play("arrive");
       notifyNow("🎯 Você chegou!", `Conclua: ${i.title}`);
       toast(`🎯 Você chegou! Conclua: ${i.title}`);
     }
@@ -366,7 +377,7 @@ function renderActive() {
     else
       actions = `${hasLoc(i) ? '<button class="btn ghost" data-act="route">Rota ↗</button>' : ""}
         <button class="btn ${near || !hasLoc(i) ? "primary" : "secondary"} ${near ? "pulse" : ""}" data-act="done">${near ? "Concluir ✓" : "Concluir"}</button>`;
-    if (iAsked) actions += `<button class="btn ghost danger icon" data-act="delete" aria-label="Apagar">🗑</button>`;
+    if (iAsked) actions += `<button class="btn ghost danger icon" data-act="delete" aria-label="Apagar">${ic("trash")}</button>`;
   } else {
     actions = `<span class="waiting">${i.status === "active" ? `🫡 ${esc(partnerName())} está fazendo` : `Aguardando ${esc(partnerName())}`}</span>
       <button class="btn ghost danger" data-act="delete">Cancelar</button>`;
@@ -375,17 +386,17 @@ function renderActive() {
   card.innerHTML = `
     ${isNew ? `<div class="tag-new">NOVA ${i.kind === "mission" ? "MISSÃO" : "TAREFA"}</div>` : ""}
     ${!mineToDo ? `<div class="tag-new tag-sent">PARA ${esc(partnerName().toUpperCase())}</div>` : ""}
-    <button class="card-x" aria-label="Fechar">×</button>
+    <button class="card-x" aria-label="Fechar">${ic("x")}</button>
     <div class="card-head">
       <div class="avatar">${esc(initial(asker))}</div>
       <h2>${esc(i.title)}</h2>
     </div>
-    ${i.reward ? `<div class="reward"><b>+❤</b> ${esc(i.reward)}</div>` : ""}
+    ${i.reward ? `<div class="reward"><b>+${ic("heart")}</b> ${esc(i.reward)}</div>` : ""}
     ${i.note ? `<p class="note">${esc(i.note)}</p>` : ""}
     <div class="meta">
-      ${i.due_at ? `<span class="due">${dueText(i.due_at)}</span>` : ""}
-      ${hasLoc(i) ? `<span>📍 ${esc(i.place || "Local no mapa")}</span>` : ""}
-      <span>${cat.icon} ${esc(cat.label)}${dist !== null ? ` · <b>${fmtDist(dist)}</b>` : ""} · pedido por ${esc(asker)}</span>
+      ${i.due_at ? `<span class="due">${ic("clock")} ${dueText(i.due_at).replace(/^\S+ /, "")}</span>` : ""}
+      ${hasLoc(i) ? `<span>${ic("map-pin")} ${esc(i.place || "Local no mapa")}</span>` : ""}
+      <span>${ic(cat.icon)} ${esc(cat.label)}${dist !== null ? ` · <b>${fmtDist(dist)}</b>` : ""} · pedido por ${esc(asker)}</span>
     </div>
     <div class="card-actions">${actions}</div>`;
   card.classList.remove("hidden");
@@ -414,6 +425,7 @@ async function cardAction(i: Item, act: string, near: boolean) {
   switch (act) {
     case "accept":
       if (await updateItem(i.id, { status: "active" })) {
+        play("accept");
         buzz();
         toast("Missão aceita. Boa sorte! 🫡");
       }
@@ -436,6 +448,7 @@ async function cardAction(i: Item, act: string, near: boolean) {
       if (error) return toast("Não foi possível apagar");
       items = items.filter((x) => x.id !== i.id);
       activeId = null;
+      play("cancel");
       afterItemsChange();
       break;
     }
@@ -448,7 +461,7 @@ async function completeItem(i: Item) {
   activeId = null;
   renderActive();
   buzz(true);
-  chime([523, 659, 784, 1046]);
+  play("done");
   const fromPartner = i.created_by !== me?.id;
   const sp = $("#splash");
   sp.innerHTML = `
@@ -470,6 +483,7 @@ const body = $("#sheet-body");
 function openSheet(view: string, html: string) {
   body.innerHTML = html;
   body.dataset.view = view;
+  if (sheet.classList.contains("hidden")) play("open");
   sheet.classList.remove("hidden");
   setTab(view);
   requestAnimationFrame(() => sheet.classList.add("open"));
@@ -524,9 +538,9 @@ function showList() {
       .join(" · ");
     const canCheck = forMe(i) && i.status !== "done";
     return `<li data-id="${esc(i.id)}" class="li ${i.status} ${late ? "late" : ""}">
-      ${canCheck ? `<button class="check" data-check="${esc(i.id)}" aria-label="Concluir"></button>` : `<span class="check done">✓</span>`}
+      ${canCheck ? `<button class="check" data-check="${esc(i.id)}" aria-label="Concluir">${ic("check")}</button>` : `<span class="check done">${ic("check")}</span>`}
       <div class="li-txt"><b>${esc(i.title)}</b><small>${esc(sub)}</small></div>
-      <span class="li-ico">${cat.icon}</span>
+      <span class="li-ico">${ic(cat.icon)}</span>
     </li>`;
   };
   openSheet(
@@ -626,7 +640,7 @@ function readForm() {
 function showCreate() {
   const toPartner = draft.forPartner && linked;
   const cats = Object.entries(CATEGORIES)
-    .map(([k, v]) => `<button type="button" class="chip ${draft.category === k ? "on" : ""}" data-cat="${k}">${v.icon} ${v.label}</button>`)
+    .map(([k, v]) => `<button type="button" class="chip ${draft.category === k ? "on" : ""}" data-cat="${k}">${ic(v.icon)} ${v.label}</button>`)
     .join("");
   const rewards = REWARDS.map(
     (r) => `<button type="button" class="chip ${draft.reward === r ? "on" : ""}" data-rw="${esc(r)}">${esc(r)}</button>`,
@@ -636,27 +650,27 @@ function showCreate() {
     "create",
     `<h3>Nova ${draft.kind === "mission" ? "missão" : "tarefa"}</h3>
     <div class="seg">
-      <button data-kind="task" class="${draft.kind === "task" ? "on" : ""}">📝 Tarefa</button>
-      <button data-kind="mission" class="${draft.kind === "mission" ? "on" : ""}">🗺 Missão no mapa</button>
+      <button data-kind="task" class="${draft.kind === "task" ? "on" : ""}">${ic("note-pencil")} Tarefa</button>
+      <button data-kind="mission" class="${draft.kind === "mission" ? "on" : ""}">${ic("map-trifold")} Missão no mapa</button>
     </div>
     <div class="lbl">Para quem</div>
     <div class="seg">
-      <button data-for="1" class="${toPartner ? "on" : ""}" ${linked ? "" : "disabled"}>❤ ${esc(linked ? partnerName() : "Vincule o casal")}</button>
+      <button data-for="1" class="${toPartner ? "on" : ""}" ${linked ? "" : "disabled"}>${ic("heart")} ${esc(linked ? partnerName() : "Vincule o casal")}</button>
       <button data-for="0" class="${!toPartner ? "on" : ""}">Pra mim</button>
     </div>
     <label>${draft.kind === "mission" ? "Missão" : "Tarefa"}<input id="f-title" maxlength="80" placeholder="${draft.kind === "mission" ? "Ex.: Traga um café pra mim" : "Ex.: Pagar a conta de luz"}" value="${esc(draft.title)}"></label>
     <label>Detalhes<textarea id="f-note" maxlength="300" rows="2" placeholder="${draft.kind === "mission" ? "Um café gelado, por favor. Estou com muito sono." : "Opcional"}">${esc(draft.note)}</textarea></label>
     <label>Prazo ${draft.kind === "task" ? "(ativa os lembretes)" : "(opcional)"}<input id="f-due" type="datetime-local" min="${minDue}" value="${esc(draft.due)}"></label>
-    <p class="hint">⏰ Lembretes: 1× por dia nos 5 dias antes · de 2 em 2h no dia · de 15 em 15 min na última hora.</p>
+    <p class="hint">${ic("bell")} Lembretes: 1× por dia nos 5 dias antes · de 2 em 2h no dia · de 15 em 15 min na última hora.</p>
     <div class="lbl">Tipo</div>
     <div class="chips">${cats}</div>
     <div class="lbl">Local ${draft.kind === "task" ? "(opcional)" : ""}</div>
     <div class="loc-box">
       <div id="loc-label" class="${draft.lat !== undefined ? "ok" : ""}">${draft.lat !== undefined ? "📍 " + esc(draft.place) : "Nenhum local escolhido"}</div>
       <div class="row">
-        <button type="button" class="btn ghost sm" id="b-pick">🗺 Marcar no mapa</button>
-        <button type="button" class="btn ghost sm" id="b-here">◎ Onde estou</button>
-        ${draft.lat !== undefined ? '<button type="button" class="btn ghost sm icon" id="b-noloc" aria-label="Tirar local">✕</button>' : ""}
+        <button type="button" class="btn ghost sm" id="b-pick">${ic("map-pin")} Marcar no mapa</button>
+        <button type="button" class="btn ghost sm" id="b-here">${ic("crosshair")} Onde estou</button>
+        ${draft.lat !== undefined ? '<button type="button" class="btn ghost sm icon" id="b-noloc" aria-label="Tirar local">${ic("x")}</button>' : ""}
       </div>
       <div class="search">
         <input id="f-search" placeholder="Buscar endereço em Criciúma ou Içara…" autocomplete="off">
@@ -892,10 +906,18 @@ async function showProfile() {
     <div class="rank">Patente: <b>${rank}</b></div>
     <div class="lbl">Notificações</div>
     <div class="notif-box">
-      <div>${perm === "granted" ? "✅ Notificações ligadas" : "🔕 Notificações desligadas"}</div>
+      <div>${perm === "granted" ? `${ic("bell")} Notificações ligadas` : `${ic("warning")} Notificações desligadas`}</div>
       ${perm !== "granted" ? '<button class="btn primary sm" id="n-perm">Ativar notificações</button>' : ""}
-      ${native ? `<div>${exact ? "✅ Lembretes no horário exato" : "⚠ Lembretes podem atrasar"}</div>${exact ? "" : '<button class="btn ghost sm" id="n-exact">Permitir alarmes exatos</button>'}` : '<p class="hint">Na versão web os lembretes agendados só funcionam no app Android.</p>'}
+      ${native ? `<div>${exact ? `${ic("clock")} Lembretes no horário exato` : `${ic("warning")} Lembretes podem atrasar`}</div>${exact ? "" : '<button class="btn ghost sm" id="n-exact">Permitir alarmes exatos</button>'}` : '<p class="hint">Na versão web os lembretes agendados só funcionam no app Android.</p>'}
       <button class="btn ghost sm" id="n-test">Testar notificação</button>
+    </div>
+    <div class="lbl">Sons</div>
+    <div class="notif-box">
+      <button class="btn ghost sm" id="s-toggle">${soundOn() ? `${ic("speaker-high")} Efeitos sonoros ligados` : `${ic("speaker-slash")} Efeitos sonoros desligados`}</button>
+      <div class="sfx-row">
+        <button class="chip" data-sfx="new">Nova missão</button><button class="chip" data-sfx="done">Cumprida</button>
+        <button class="chip" data-sfx="arrive">Chegou</button><button class="chip" data-sfx="notif_reminder">Lembrete</button>
+      </div>
     </div>
     <label>Seu nome<input id="p-name" maxlength="40" value="${esc(me?.display_name || "")}"></label>
     <button class="btn ghost block" id="p-save">Salvar nome</button>
@@ -919,6 +941,12 @@ async function showProfile() {
     showProfile();
   });
   document.getElementById("n-exact")?.addEventListener("click", () => exactAlarms(true));
+  $("#s-toggle").onclick = () => {
+    setSound(!soundOn());
+    showProfile();
+    play("tap");
+  };
+  body.querySelectorAll<HTMLButtonElement>("[data-sfx]").forEach((b) => b.addEventListener("click", () => play(b.dataset.sfx as Parameters<typeof play>[0])));
   $("#n-test").onclick = async () => {
     await ensureNotifPermission();
     notifyNow("💞 Missões a Dois", "As notificações estão funcionando!");
@@ -945,7 +973,7 @@ async function linkWith(username: string) {
   };
   toast(msg[data as string] || "Ok");
   if (data === "linked") {
-    chime([523, 659, 784]);
+    play("link");
     buzz(true);
   }
   await loadProfiles();
@@ -976,27 +1004,6 @@ function buzz(strong = false) {
   if (native) Haptics.impact({ style: strong ? ImpactStyle.Heavy : ImpactStyle.Light }).catch(() => {});
   else navigator.vibrate?.(strong ? [60, 40, 120] : 30);
 }
-let actx: AudioContext | null = null;
-function chime(freqs: number[]) {
-  try {
-    actx ??= new AudioContext();
-    const t0 = actx.currentTime;
-    freqs.forEach((f, i) => {
-      const o = actx!.createOscillator();
-      const g = actx!.createGain();
-      o.type = "triangle";
-      o.frequency.value = f;
-      const t = t0 + i * 0.11;
-      g.gain.setValueAtTime(0, t);
-      g.gain.linearRampToValueAtTime(0.18, t + 0.02);
-      g.gain.exponentialRampToValueAtTime(0.001, t + 0.35);
-      o.connect(g).connect(actx!.destination);
-      o.start(t);
-      o.stop(t + 0.4);
-    });
-  } catch {}
-}
-
 $("#btn-locate").onclick = () => {
   if (pos) map.flyTo([pos.lat, pos.lng], 16, { duration: 0.6 });
   else toast("Buscando sua localização…");
@@ -1009,6 +1016,17 @@ $("#btn-city").onclick = () => {
 };
 
 /* ================= início ================= */
+initSfx();
+const TAB_ICONS: Record<string, string> = { map: "map-trifold", list: "list-checks", create: "plus", feed: "lightning", profile: "heart" };
+document.querySelectorAll<HTMLElement>("#tabbar .tab").forEach((t) => (t.querySelector("i")!.innerHTML = ic(TAB_ICONS[t.dataset.sheet!])));
+$("#btn-locate").innerHTML = ic("crosshair");
+$("#btn-city").innerHTML = ic("arrows-left-right");
+$("#score").innerHTML = `${ic("heart")} <span>0</span>`;
+// clique suave em botões (o abrir/fechar de abas tem som próprio)
+document.addEventListener("click", (e) => {
+  const b = (e.target as HTMLElement).closest("button");
+  if (b && !b.closest("#tabbar") && !b.dataset.sfx && !b.dataset.act && !b.dataset.check && b.id !== "s-toggle") play("tap");
+});
 let started = false;
 async function enterApp() {
   $("#auth").classList.add("hidden");

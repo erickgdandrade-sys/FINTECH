@@ -27,6 +27,7 @@
   "devDependencies": {
     "@capacitor/android": "^9.1.1",
     "@capacitor/cli": "^9.1.1",
+    "@phosphor-icons/core": "^2.1.1",
     "@types/leaflet": "^1.9.23",
     "typescript": "^7.0.2",
     "vite": "^8.4.2"
