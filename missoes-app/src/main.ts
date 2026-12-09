@@ -7,122 +7,273 @@ import "./style.css";
 
 import L from "leaflet";
 import { Capacitor } from "@capacitor/core";
+import { App } from "@capacitor/app";
 import { Geolocation } from "@capacitor/geolocation";
-import { Share } from "@capacitor/share";
 import { Haptics, ImpactStyle } from "@capacitor/haptics";
-import {
-  CATEGORIES,
-  CITIES,
-  REGION,
-  REWARDS,
-  decodeAny,
-  distanceM,
-  encodeDone,
-  encodeMission,
-  fmtDist,
-  loadMissions,
-  loadProfile,
-  saveMissions,
-  saveProfile,
-  uid,
-  type Mission,
-} from "./data";
+import { LocalNotifications } from "@capacitor/local-notifications";
+import type { RealtimeChannel } from "@supabase/supabase-js";
+import { CATEGORIES, CITIES, REGION, REWARDS, distanceM, fmtDist } from "./data";
+import { SUPABASE_KEY, SUPABASE_URL, backgroundSession, sb, signIn, signUp, type Item, type Profile } from "./supabase";
+import { exactAlarms, notifPermission, notifyNow, setupNotifications, syncReminders, tellRunner } from "./notify";
+
+const native = Capacitor.isNativePlatform();
 
 /* ================= estado ================= */
-let missions: Mission[] = loadMissions();
-const profile = loadProfile();
-let me: { lat: number; lng: number } | null = null;
-let activeId: string | null = missions.find((m) => m.status === "active")?.id ?? null;
-const arrivedNotified = new Set<string>();
+let me: Profile | null = null;
+let partner: Profile | null = null; // perfil que eu escolhi
+let linked = false; // os dois se escolheram
+let invites: { username: string; display_name: string }[] = [];
+let items: Item[] = [];
+let pos: { lat: number; lng: number } | null = null;
+let activeId: string | null = null;
+let channel: RealtimeChannel | null = null;
+const arrived = new Set<string>();
 let cityIdx = 2;
 
-const ARRIVE_RADIUS = 120; // metros
+const ARRIVE_RADIUS = 120;
 const POINTS = 100;
 
 const $ = <T extends HTMLElement = HTMLElement>(sel: string) => document.querySelector(sel) as T;
 const esc = (s: string) =>
-  s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
-const initial = (s: string) => (s.trim()[0] || "?").toUpperCase();
-const persist = () => saveMissions(missions);
+  String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
+const initial = (s: string) => (String(s || "?").trim()[0] || "?").toUpperCase();
+const partnerName = () => (partner ? partner.display_name || partner.username : "seu amor");
+const nameOf = (id: string | null) => (id === me?.id ? "Você" : id && id === partner?.id ? partnerName() : "Seu amor");
+
+/* ================= login ================= */
+let authMode: "login" | "signup" = "login";
+document.querySelectorAll<HTMLButtonElement>(".auth-seg button").forEach((b) =>
+  b.addEventListener("click", () => {
+    authMode = b.dataset.mode as typeof authMode;
+    document.querySelectorAll(".auth-seg button").forEach((x) => x.classList.toggle("on", x === b));
+    $("#a-name").classList.toggle("hidden", authMode === "login");
+    $("#a-go").textContent = authMode === "login" ? "Entrar" : "Criar conta";
+    $<HTMLInputElement>("#a-pass").autocomplete = authMode === "login" ? "current-password" : "new-password";
+    $("#a-err").textContent = "";
+  }),
+);
+
+$("#auth-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const user = $<HTMLInputElement>("#a-user").value.trim().toLowerCase();
+  const pass = $<HTMLInputElement>("#a-pass").value;
+  const name = $<HTMLInputElement>("#a-name").value.trim();
+  const btn = $<HTMLButtonElement>("#a-go");
+  const err = $("#a-err");
+  err.textContent = "";
+  if (!/^[a-z0-9_.]{3,20}$/.test(user)) {
+    err.textContent = "Usuário: 3 a 20 caracteres (letras minúsculas, números, _ ou .)";
+    return;
+  }
+  if (pass.length < 6) {
+    err.textContent = "A senha precisa ter pelo menos 6 caracteres";
+    return;
+  }
+  btn.disabled = true;
+  btn.textContent = "Aguarde…";
+  try {
+    if (authMode === "signup") await signUp(user, pass, name || user);
+    await signIn(user, pass);
+    // sessão separada para o serviço em 2º plano (avisos com o app fechado)
+    if (native) {
+      const refresh = await backgroundSession(user, pass);
+      const { data } = await sb.auth.getUser();
+      if (refresh && data.user)
+        tellRunner("auth", { url: SUPABASE_URL, key: SUPABASE_KEY, refresh, uid: data.user.id, lastSeen: new Date().toISOString() });
+    }
+    $<HTMLInputElement>("#a-pass").value = "";
+    await enterApp();
+  } catch (ex) {
+    err.textContent = (ex as Error).message || "Algo deu errado";
+  } finally {
+    btn.disabled = false;
+    btn.textContent = authMode === "login" ? "Entrar" : "Criar conta";
+  }
+});
+
+function showAuth() {
+  $("#app").classList.add("hidden");
+  $("#auth").classList.remove("hidden");
+}
+
+async function logout() {
+  if (!confirm("Sair da conta neste celular?")) return;
+  tellRunner("logout", {});
+  channel?.unsubscribe();
+  channel = null;
+  await sb.auth.signOut();
+  items = [];
+  me = partner = null;
+  activeId = null;
+  if (native) {
+    const p = await LocalNotifications.getPending().catch(() => ({ notifications: [] as { id: number }[] }));
+    if (p.notifications.length) await LocalNotifications.cancel({ notifications: p.notifications.map((n) => ({ id: n.id })) });
+  }
+  closeSheet();
+  renderActive();
+  showAuth();
+}
+
+/* ================= dados ================= */
+async function loadProfiles() {
+  const { data: u } = await sb.auth.getUser();
+  if (!u.user) return;
+  const { data } = await sb.from("profiles").select("id,username,display_name,partner_id");
+  const list = (data || []) as Profile[];
+  me = list.find((p) => p.id === u.user!.id) || null;
+  partner = me?.partner_id ? list.find((p) => p.id === me!.partner_id) || null : null;
+  linked = !!(partner && partner.partner_id === me?.id);
+  const inv = await sb.rpc("pending_invites");
+  invites = (inv.data || []) as typeof invites;
+  tellRunner("names", { partnerName: partnerName() });
+  renderHud();
+}
+
+async function loadItems() {
+  const { data, error } = await sb.from("items").select("*").order("created_at", { ascending: false }).limit(500);
+  if (error) return toast("Sem conexão com o servidor");
+  items = (data || []) as Item[];
+  afterItemsChange();
+}
+
+function afterItemsChange() {
+  renderMarkers();
+  renderActive();
+  renderHud();
+  if (!sheet.classList.contains("hidden")) {
+    const v = body.dataset.view;
+    if (v === "list") showList();
+    if (v === "feed") showFeed();
+  }
+  if (me) syncReminders(items, me.id);
+}
+
+function subscribe() {
+  channel?.unsubscribe();
+  channel = sb
+    .channel("casal")
+    .on("postgres_changes", { event: "*", schema: "public", table: "items" }, (p) => {
+      if (p.eventType === "DELETE") {
+        const id = (p.old as Item).id;
+        const gone = items.find((i) => i.id === id);
+        items = items.filter((i) => i.id !== id);
+        if (activeId === id) activeId = null;
+        if (gone && gone.created_by !== me?.id) notifyNow(`🗑 ${partnerName()} cancelou`, gone.title);
+      } else {
+        const it = p.new as Item;
+        const prev = items.find((i) => i.id === it.id);
+        items = prev ? items.map((i) => (i.id === it.id ? it : i)) : [it, ...items];
+        if (it.updated_by && it.updated_by !== me?.id) announce(it, prev);
+      }
+      tellRunner("seen", {});
+      afterItemsChange();
+    })
+    .on("postgres_changes", { event: "*", schema: "public", table: "profiles" }, () => loadProfiles())
+    .subscribe();
+}
+
+function announce(it: Item, prev?: Item) {
+  const who = partnerName();
+  const what = it.kind === "mission" ? "missão" : "tarefa";
+  let title: string;
+  if (!prev) {
+    title = `🎯 Nova ${what} de ${who}`;
+    if (it.assigned_to === me?.id) {
+      chime([440, 660, 880]);
+      buzz(true);
+      activeId = it.id;
+      if (body.dataset.view !== "create") closeSheet(); // mostra o card da nova missão
+      if (it.lat !== null && it.lng !== null) map.flyTo([it.lat, it.lng], Math.max(map.getZoom(), 15), { duration: 0.6 });
+    }
+  } else if (it.status === "done" && prev.status !== "done") {
+    title = `✅ ${who} concluiu`;
+    chime([523, 659, 784]);
+  } else if (it.status === "active" && prev.status === "pending") title = `🫡 ${who} aceitou`;
+  else title = `✏️ ${who} atualizou`;
+  notifyNow(title, it.title + (it.note && !prev ? ` — ${it.note}` : ""));
+  toast(`${title}: ${it.title}`);
+}
 
 /* ================= mapa ================= */
 const bounds = L.latLngBounds([REGION.south, REGION.west], [REGION.north, REGION.east]);
 const map = L.map("map", {
   zoomControl: false,
-  attributionControl: true,
   maxBounds: bounds.pad(0.15),
   maxBoundsViscosity: 0.8,
   minZoom: 12,
   maxZoom: 19,
 }).setView([CITIES[2].lat, CITIES[2].lng], CITIES[2].zoom);
 
-L.tileLayer("https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png", {
-  subdomains: "abcd",
+L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
   maxZoom: 19,
-  attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> &copy; <a href="https://carto.com/">CARTO</a>',
+  attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
 }).addTo(map);
-
-// contorno suave da região do jogo
-L.rectangle(bounds, { color: "#ffb020", weight: 2, dashArray: "8 8", fill: false, interactive: false }).addTo(map);
+L.rectangle(bounds, { color: "#ff3d9a", weight: 2, dashArray: "8 8", fill: false, interactive: false }).addTo(map);
 
 const markerLayer = L.layerGroup().addTo(map);
 let meMarker: L.Marker | null = null;
 let routeLine: L.Polyline | null = null;
 
-function missionIcon(m: Mission) {
-  const cat = CATEGORIES[m.category] ?? CATEGORIES.outro;
-  const dist = me ? fmtDist(distanceM(me.lat, me.lng, m.lat, m.lng)) : "";
-  const cls = ["mk", m.origin === "sent" ? "mk-sent" : "", m.id === activeId ? "mk-active" : ""].join(" ");
+const hasLoc = (i: Item) => i.lat !== null && i.lng !== null;
+const forMe = (i: Item) => i.assigned_to === me?.id;
+
+function markerIcon(i: Item) {
+  const cat = CATEGORIES[i.category] ?? CATEGORIES.outro;
+  const dist = pos && forMe(i) ? fmtDist(distanceM(pos.lat, pos.lng, i.lat!, i.lng!)) : "";
+  const cls = ["mk", forMe(i) ? "" : "mk-sent", i.id === activeId ? "mk-active" : ""].join(" ");
   return L.divIcon({
     className: "",
     iconSize: [64, 80],
     iconAnchor: [32, 52],
-    html: `<div class="${cls}">
-      <div class="mk-ring"></div>
-      <div class="mk-pin"><span>${cat.icon}</span></div>
-      ${m.origin === "received" ? '<div class="mk-heart">❤</div>' : ""}
-      ${dist && m.origin === "received" ? `<div class="mk-dist">${dist}</div>` : ""}
-    </div>`,
+    html: `<div class="${cls}"><div class="mk-ring"></div><div class="mk-pin"><span>${cat.icon}</span></div>
+      ${forMe(i) && i.created_by !== me?.id ? '<div class="mk-heart">❤</div>' : ""}
+      ${dist ? `<div class="mk-dist">${dist}</div>` : ""}</div>`,
   });
 }
 
 function renderMarkers() {
   markerLayer.clearLayers();
-  for (const m of missions) {
-    if (m.status === "done") continue;
-    const mk = L.marker([m.lat, m.lng], { icon: missionIcon(m), zIndexOffset: m.id === activeId ? 1000 : 0 });
-    mk.on("click", () => {
-      if (pickMode) return;
-      openMission(m.id);
-    });
-    mk.addTo(markerLayer);
+  for (const i of items) {
+    if (i.status === "done" || !hasLoc(i)) continue;
+    L.marker([i.lat!, i.lng!], { icon: markerIcon(i), zIndexOffset: i.id === activeId ? 1000 : 0 })
+      .on("click", () => !pickMode && openItem(i.id))
+      .addTo(markerLayer);
   }
-  if (routeLine) {
-    routeLine.remove();
-    routeLine = null;
-  }
-  const act = missions.find((m) => m.id === activeId);
-  if (act && me) {
+  routeLine?.remove();
+  routeLine = null;
+  const act = items.find((i) => i.id === activeId);
+  if (act && pos && hasLoc(act) && forMe(act) && act.status === "active") {
     routeLine = L.polyline(
       [
-        [me.lat, me.lng],
-        [act.lat, act.lng],
+        [pos.lat, pos.lng],
+        [act.lat!, act.lng!],
       ],
-      { color: "#ffb020", weight: 4, dashArray: "2 10", lineCap: "round", interactive: false },
+      { color: "#ff3d9a", weight: 4, dashArray: "2 10", lineCap: "round", interactive: false },
     ).addTo(map);
   }
-  const pending = missions.filter((m) => m.origin === "received" && m.status !== "done").length;
-  const badge = $("#badge");
-  badge.textContent = String(pending);
-  badge.classList.toggle("hidden", pending === 0);
-  $("#score span").textContent = String(profile.points);
 }
 
-/* ================= localização ================= */
+function renderHud() {
+  const open = items.filter((i) => forMe(i) && i.status !== "done").length;
+  const badge = $("#badge");
+  badge.textContent = String(open);
+  badge.classList.toggle("hidden", open === 0);
+  const done = items.filter((i) => forMe(i) && i.status === "done" && i.created_by !== me?.id).length;
+  $("#score span").textContent = String(done * POINTS);
+  const chip = $("#couple-chip");
+  chip.innerHTML = linked
+    ? `<span class="dot on"></span>${esc(partnerName())}`
+    : invites.length
+      ? `<span class="dot wait"></span>Convite!`
+      : `<span class="dot"></span>Vincular`;
+}
+$("#couple-chip").onclick = () => showProfile();
+
+/* ---------- localização ---------- */
 async function startGeo() {
   const onPos = (lat: number, lng: number) => {
-    const first = !me;
-    me = { lat, lng };
+    const first = !pos;
+    pos = { lat, lng };
     if (!meMarker) {
       meMarker = L.marker([lat, lng], {
         icon: L.divIcon({ className: "", iconSize: [26, 26], iconAnchor: [13, 13], html: '<div class="me"></div>' }),
@@ -136,16 +287,16 @@ async function startGeo() {
     renderActive();
   };
   try {
-    if (Capacitor.isNativePlatform()) {
+    if (native) {
       const perm = await Geolocation.requestPermissions();
       if (perm.location === "denied") throw new Error("negado");
-      await Geolocation.watchPosition({ enableHighAccuracy: true, timeout: 20000 }, (pos) => {
-        if (pos) onPos(pos.coords.latitude, pos.coords.longitude);
+      await Geolocation.watchPosition({ enableHighAccuracy: true, timeout: 20000 }, (p) => {
+        if (p) onPos(p.coords.latitude, p.coords.longitude);
       });
     } else if ("geolocation" in navigator) {
       navigator.geolocation.watchPosition(
         (p) => onPos(p.coords.latitude, p.coords.longitude),
-        () => toast("Ative a localização para ver a distância das missões"),
+        () => {},
         { enableHighAccuracy: true, maximumAge: 5000 },
       );
     }
@@ -155,332 +306,440 @@ async function startGeo() {
 }
 
 function checkArrival() {
-  if (!me) return;
-  for (const m of missions) {
-    if (m.status !== "active" || arrivedNotified.has(m.id)) continue;
-    if (distanceM(me.lat, me.lng, m.lat, m.lng) <= ARRIVE_RADIUS) {
-      arrivedNotified.add(m.id);
+  if (!pos) return;
+  for (const i of items) {
+    if (i.status !== "active" || !forMe(i) || !hasLoc(i) || arrived.has(i.id)) continue;
+    if (distanceM(pos.lat, pos.lng, i.lat!, i.lng!) <= ARRIVE_RADIUS) {
+      arrived.add(i.id);
       buzz(true);
       chime([660, 880]);
-      toast(`🎯 Você chegou! Conclua: ${m.title}`);
+      notifyNow("🎯 Você chegou!", `Conclua: ${i.title}`);
+      toast(`🎯 Você chegou! Conclua: ${i.title}`);
     }
   }
 }
 
-/* ================= card de missão (topo) ================= */
-function openMission(id: string) {
-  const m = missions.find((x) => x.id === id);
-  if (!m) return;
-  if (m.origin === "received" && m.status === "pending") {
-    // mostra como "nova missão" para aceitar
-    activeId = m.id;
-  } else activeId = m.id;
+/* ================= card do item ================= */
+function openItem(id: string) {
+  const i = items.find((x) => x.id === id);
+  if (!i) return;
+  activeId = i.id;
+  closeSheet();
   renderActive();
   renderMarkers();
-  map.flyTo([m.lat, m.lng], Math.max(map.getZoom(), 15), { duration: 0.6 });
-  closeSheet();
+  if (hasLoc(i)) map.flyTo([i.lat!, i.lng!], Math.max(map.getZoom(), 15), { duration: 0.6 });
+}
+
+function dueText(due: string | null) {
+  if (!due) return "";
+  const d = new Date(due);
+  const diff = d.getTime() - Date.now();
+  const hm = d.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+  const sameDay = d.toDateString() === new Date().toDateString();
+  const tomorrow = d.toDateString() === new Date(Date.now() + 86400000).toDateString();
+  if (diff < 0) return `⚠ Atrasada (${d.toLocaleDateString("pt-BR")} ${hm})`;
+  if (diff < 3600000) return `⏱ Faltam ${Math.max(1, Math.round(diff / 60000))} min`;
+  if (sameDay) return `⏰ Hoje às ${hm}`;
+  if (tomorrow) return `⏰ Amanhã às ${hm}`;
+  return `⏰ ${d.toLocaleDateString("pt-BR", { weekday: "short", day: "2-digit", month: "2-digit" })} às ${hm}`;
 }
 
 function renderActive() {
   const card = $("#active-card");
-  const m = missions.find((x) => x.id === activeId);
-  if (!m || m.status === "done") {
+  const i = items.find((x) => x.id === activeId);
+  if (!i || i.status === "done") {
     card.classList.add("hidden");
     return;
   }
-  const dist = me ? distanceM(me.lat, me.lng, m.lat, m.lng) : null;
+  const mineToDo = forMe(i);
+  const iAsked = i.created_by === me?.id;
+  const dist = pos && hasLoc(i) ? distanceM(pos.lat, pos.lng, i.lat!, i.lng!) : null;
   const near = dist !== null && dist <= ARRIVE_RADIUS;
-  const isNew = m.origin === "received" && m.status === "pending";
-  const sent = m.origin === "sent";
-  const cat = CATEGORIES[m.category] ?? CATEGORIES.outro;
+  const isNew = mineToDo && i.status === "pending" && !iAsked;
+  const cat = CATEGORIES[i.category] ?? CATEGORIES.outro;
+  const asker = iAsked ? me?.display_name || "Você" : partnerName();
+
+  let actions: string;
+  if (mineToDo) {
+    if (i.kind === "mission" && i.status === "pending")
+      actions = `<button class="btn ghost" data-act="later">Depois</button><button class="btn primary" data-act="accept">Aceitar missão</button>`;
+    else
+      actions = `${hasLoc(i) ? '<button class="btn ghost" data-act="route">Rota ↗</button>' : ""}
+        <button class="btn ${near || !hasLoc(i) ? "primary" : "secondary"} ${near ? "pulse" : ""}" data-act="done">${near ? "Concluir ✓" : "Concluir"}</button>`;
+    if (iAsked) actions += `<button class="btn ghost danger icon" data-act="delete" aria-label="Apagar">🗑</button>`;
+  } else {
+    actions = `<span class="waiting">${i.status === "active" ? `🫡 ${esc(partnerName())} está fazendo` : `Aguardando ${esc(partnerName())}`}</span>
+      <button class="btn ghost danger" data-act="delete">Cancelar</button>`;
+  }
 
   card.innerHTML = `
-    ${isNew ? '<div class="tag-new">NOVA MISSÃO</div>' : ""}
-    ${sent ? '<div class="tag-new tag-sent">ENVIADA POR VOCÊ</div>' : ""}
+    ${isNew ? `<div class="tag-new">NOVA ${i.kind === "mission" ? "MISSÃO" : "TAREFA"}</div>` : ""}
+    ${!mineToDo ? `<div class="tag-new tag-sent">PARA ${esc(partnerName().toUpperCase())}</div>` : ""}
     <button class="card-x" aria-label="Fechar">×</button>
     <div class="card-head">
-      <div class="avatar">${esc(initial(sent ? profile.name || "?" : m.from))}</div>
-      <h2>${esc(m.title)}</h2>
+      <div class="avatar">${esc(initial(asker))}</div>
+      <h2>${esc(i.title)}</h2>
     </div>
-    ${m.reward ? `<div class="reward"><b>+❤</b> ${esc(m.reward)}</div>` : ""}
-    ${m.note ? `<p class="note">${esc(m.note)}</p>` : ""}
+    ${i.reward ? `<div class="reward"><b>+❤</b> ${esc(i.reward)}</div>` : ""}
+    ${i.note ? `<p class="note">${esc(i.note)}</p>` : ""}
     <div class="meta">
-      <span>📍 ${esc(m.place || "Local marcado no mapa")}</span>
-      <span>${cat.icon} ${esc(cat.label)}${dist !== null ? ` · <b>${fmtDist(dist)}</b>` : ""}</span>
+      ${i.due_at ? `<span class="due">${dueText(i.due_at)}</span>` : ""}
+      ${hasLoc(i) ? `<span>📍 ${esc(i.place || "Local no mapa")}</span>` : ""}
+      <span>${cat.icon} ${esc(cat.label)}${dist !== null ? ` · <b>${fmtDist(dist)}</b>` : ""} · pedido por ${esc(asker)}</span>
     </div>
-    <div class="card-actions">
-      ${
-        sent
-          ? `<button class="btn ghost" data-act="share">Reenviar</button>
-             <button class="btn ghost danger" data-act="delete">Cancelar missão</button>`
-          : isNew
-            ? `<button class="btn ghost" data-act="later">Depois</button>
-               <button class="btn primary" data-act="accept">Aceitar missão</button>`
-            : `<button class="btn ghost" data-act="route">Rota ↗</button>
-               <button class="btn ${near ? "primary pulse" : "secondary"}" data-act="done">${near ? "Concluir missão ✓" : "Concluir"}</button>`
-      }
-    </div>`;
+    <div class="card-actions">${actions}</div>`;
   card.classList.remove("hidden");
-
   card.querySelector(".card-x")!.addEventListener("click", () => {
     activeId = null;
     renderActive();
     renderMarkers();
   });
   card.querySelectorAll<HTMLButtonElement>("[data-act]").forEach((b) =>
-    b.addEventListener("click", () => cardAction(m, b.dataset.act!, near)),
+    b.addEventListener("click", () => cardAction(i, b.dataset.act!, near)),
   );
 }
 
-async function cardAction(m: Mission, act: string, near: boolean) {
+async function updateItem(id: string, patch: Partial<Item>) {
+  const { data, error } = await sb.from("items").update(patch).eq("id", id).select().single();
+  if (error) {
+    toast("Não foi possível salvar. Verifique a internet.");
+    return null;
+  }
+  items = items.map((i) => (i.id === id ? (data as Item) : i));
+  afterItemsChange();
+  return data as Item;
+}
+
+async function cardAction(i: Item, act: string, near: boolean) {
   switch (act) {
     case "accept":
-      missions.forEach((x) => {
-        if (x.status === "active" && x.id !== m.id) x.status = "pending";
-      });
-      m.status = "active";
-      persist();
-      buzz();
-      toast("Missão aceita. Boa sorte! 🫡");
+      if (await updateItem(i.id, { status: "active" })) {
+        buzz();
+        toast("Missão aceita. Boa sorte! 🫡");
+      }
       break;
     case "later":
       activeId = null;
+      renderActive();
+      renderMarkers();
       break;
     case "route":
-      openExternal(`https://www.google.com/maps/dir/?api=1&destination=${m.lat},${m.lng}`);
-      return;
-    case "done":
-      if (!near && !confirm(me ? "Você ainda não está no local. Concluir mesmo assim?" : "Concluir a missão?")) return;
-      completeMission(m);
-      return;
-    case "share":
-      shareMission(m);
-      return;
-    case "delete":
-      if (!confirm("Cancelar esta missão?")) return;
-      missions = missions.filter((x) => x.id !== m.id);
-      activeId = null;
-      persist();
+      openExternal(`https://www.google.com/maps/dir/?api=1&destination=${i.lat},${i.lng}`);
       break;
+    case "done":
+      if (hasLoc(i) && !near && !confirm(pos ? "Você ainda não está no local. Concluir mesmo assim?" : "Concluir?")) return;
+      await completeItem(i);
+      break;
+    case "delete": {
+      if (!confirm(`Cancelar "${i.title}"?`)) return;
+      const { error } = await sb.from("items").delete().eq("id", i.id);
+      if (error) return toast("Não foi possível apagar");
+      items = items.filter((x) => x.id !== i.id);
+      activeId = null;
+      afterItemsChange();
+      break;
+    }
   }
-  renderActive();
-  renderMarkers();
 }
 
-function completeMission(m: Mission) {
-  m.status = "done";
-  m.doneAt = Date.now();
-  profile.points += POINTS;
-  profile.done += 1;
-  saveProfile(profile);
-  persist();
+async function completeItem(i: Item) {
+  const done = await updateItem(i.id, { status: "done" });
+  if (!done) return;
   activeId = null;
   renderActive();
-  renderMarkers();
   buzz(true);
   chime([523, 659, 784, 1046]);
-
+  const fromPartner = i.created_by !== me?.id;
   const sp = $("#splash");
   sp.innerHTML = `
     <div class="splash-inner">
-      <div class="splash-kicker">MISSÃO</div>
+      <div class="splash-kicker">${i.kind === "mission" ? "MISSÃO" : "TAREFA"}</div>
       <div class="splash-title">CUMPRIDA</div>
-      <div class="splash-sub">${esc(m.title)}</div>
-      <div class="splash-pts">+${POINTS} ❤ ${m.reward ? `· ${esc(m.reward)}` : ""}</div>
-      <button class="btn primary" id="sp-tell">Avisar ${esc(m.from || "quem mandou")}</button>
-      <button class="btn ghost" id="sp-close">Fechar</button>
+      <div class="splash-sub">${esc(i.title)}</div>
+      ${fromPartner ? `<div class="splash-pts">+${POINTS} ❤ ${i.reward ? `· ${esc(i.reward)}` : ""}</div>` : ""}
+      <p class="muted">${fromPartner ? `${esc(partnerName())} já foi avisado(a) 💌` : ""}</p>
+      <button class="btn primary" id="sp-close">Continuar</button>
     </div>`;
   sp.classList.remove("hidden");
   $("#sp-close").onclick = () => sp.classList.add("hidden");
-  $("#sp-tell").onclick = async () => {
-    const code = encodeDone(m, profile.name);
-    await shareText(
-      `✅ MISSÃO CUMPRIDA: ${m.title}\n${profile.name || "Seu amor"} completou a missão! Recompensa: ${m.reward || "❤"}\n\nCole no app Missões a Dois → Receber:\n${code}`,
-    );
-    sp.classList.add("hidden");
-  };
 }
 
-/* ================= sheets ================= */
+/* ================= folhas ================= */
 const sheet = $("#sheet");
 const body = $("#sheet-body");
-function openSheet(html: string) {
+function openSheet(view: string, html: string) {
   body.innerHTML = html;
+  body.dataset.view = view;
   sheet.classList.remove("hidden");
+  setTab(view);
   requestAnimationFrame(() => sheet.classList.add("open"));
 }
 function closeSheet() {
   sheet.classList.remove("open");
   sheet.classList.add("hidden");
+  body.dataset.view = "";
+  setTab("map");
+}
+function setTab(view: string) {
+  document.querySelectorAll<HTMLElement>("#tabbar .tab").forEach((t) => t.classList.toggle("on", t.dataset.sheet === view));
 }
 $(".sheet-handle").addEventListener("click", closeSheet);
 
 document.querySelectorAll<HTMLButtonElement>("#tabbar [data-sheet]").forEach((b) =>
   b.addEventListener("click", () => {
     const s = b.dataset.sheet!;
-    if (!sheet.classList.contains("hidden") && body.dataset.view === s) return closeSheet();
+    if (s === "map" || (!sheet.classList.contains("hidden") && body.dataset.view === s)) return closeSheet();
     if (s === "list") showList();
     if (s === "create") showCreate();
-    if (s === "import") showImport();
+    if (s === "feed") showFeed();
     if (s === "profile") showProfile();
   }),
 );
 
-/* ---------- lista ---------- */
-let listTab: "received" | "sent" | "done" = "received";
+/* ---------- lista de tarefas ---------- */
+let listTab: "mine" | "asked" | "done" = "mine";
 function showList() {
-  const filtered = missions
-    .filter((m) =>
-      listTab === "done" ? m.status === "done" : m.status !== "done" && m.origin === listTab,
+  const now = Date.now();
+  const filtered = items
+    .filter((i) =>
+      listTab === "done"
+        ? i.status === "done"
+        : i.status !== "done" && (listTab === "mine" ? forMe(i) : i.created_by === me?.id && !forMe(i)),
     )
-    .sort((a, b) => (b.doneAt || b.createdAt) - (a.doneAt || a.createdAt));
-  const item = (m: Mission) => {
-    const cat = CATEGORIES[m.category] ?? CATEGORIES.outro;
-    const d = me ? fmtDist(distanceM(me.lat, me.lng, m.lat, m.lng)) : "";
-    const state =
-      m.status === "done" ? "✓ cumprida" : m.status === "active" ? "em andamento" : m.origin === "sent" ? "aguardando" : "nova";
-    return `<li data-id="${esc(m.id)}" class="li ${m.status}">
+    .sort((a, b) => {
+      if (listTab === "done") return +new Date(b.done_at || b.updated_at) - +new Date(a.done_at || a.updated_at);
+      const da = a.due_at ? +new Date(a.due_at) : now + 1e12;
+      const db = b.due_at ? +new Date(b.due_at) : now + 1e12;
+      return da - db;
+    });
+  const row = (i: Item) => {
+    const cat = CATEGORIES[i.category] ?? CATEGORIES.outro;
+    const late = i.due_at && i.status !== "done" && +new Date(i.due_at) < now;
+    const sub = [
+      i.status === "done" ? `✓ por ${nameOf(i.assigned_to)}` : dueText(i.due_at),
+      hasLoc(i) ? "📍 " + (i.place || "no mapa") : "",
+      i.created_by !== i.assigned_to ? (forMe(i) ? `de ${nameOf(i.created_by)}` : `para ${nameOf(i.assigned_to)}`) : "",
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    const canCheck = forMe(i) && i.status !== "done";
+    return `<li data-id="${esc(i.id)}" class="li ${i.status} ${late ? "late" : ""}">
+      ${canCheck ? `<button class="check" data-check="${esc(i.id)}" aria-label="Concluir"></button>` : `<span class="check done">✓</span>`}
+      <div class="li-txt"><b>${esc(i.title)}</b><small>${esc(sub)}</small></div>
       <span class="li-ico">${cat.icon}</span>
-      <div class="li-txt"><b>${esc(m.title)}</b><small>${esc(m.place || "")}${d && m.status !== "done" ? " · " + d : ""}</small></div>
-      <span class="li-state">${state}</span>
     </li>`;
   };
-  openSheet(`
-    <h3>Missões</h3>
+  openSheet(
+    "list",
+    `<h3>Tarefas & missões</h3>
     <div class="seg">
-      <button data-t="received" class="${listTab === "received" ? "on" : ""}">Recebidas</button>
-      <button data-t="sent" class="${listTab === "sent" ? "on" : ""}">Enviadas</button>
-      <button data-t="done" class="${listTab === "done" ? "on" : ""}">Cumpridas</button>
+      <button data-t="mine" class="${listTab === "mine" ? "on" : ""}">Pra mim</button>
+      <button data-t="asked" class="${listTab === "asked" ? "on" : ""}">Que eu pedi</button>
+      <button data-t="done" class="${listTab === "done" ? "on" : ""}">Feitas</button>
     </div>
-    <ul class="list">${filtered.map(item).join("") || `<li class="empty">${
-      listTab === "received"
-        ? "Nenhuma missão ainda. Peça pra ela te mandar uma 😏"
-        : listTab === "sent"
-          ? "Você ainda não mandou nenhuma missão."
-          : "Nenhuma missão cumprida ainda."
-    }</li>`}</ul>`);
-  body.dataset.view = "list";
+    <ul class="list">${
+      filtered.map(row).join("") ||
+      `<li class="empty">${listTab === "mine" ? "Nada pendente. Aproveita 😎" : listTab === "asked" ? `Você não pediu nada pra ${esc(partnerName())} ainda.` : "Nada concluído ainda."}</li>`
+    }</ul>`,
+  );
   body.querySelectorAll<HTMLButtonElement>(".seg button").forEach((b) =>
     b.addEventListener("click", () => {
       listTab = b.dataset.t as typeof listTab;
       showList();
     }),
   );
+  body.querySelectorAll<HTMLButtonElement>("[data-check]").forEach((b) =>
+    b.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const i = items.find((x) => x.id === b.dataset.check);
+      if (!i) return;
+      b.classList.add("on");
+      completeItem(i);
+    }),
+  );
   body.querySelectorAll<HTMLLIElement>("li[data-id]").forEach((li) =>
     li.addEventListener("click", () => {
-      const m = missions.find((x) => x.id === li.dataset.id);
-      if (m && m.status !== "done") openMission(m.id);
+      const i = items.find((x) => x.id === li.dataset.id);
+      if (i && i.status !== "done") openItem(i.id);
+    }),
+  );
+}
+
+/* ---------- atividade ---------- */
+function showFeed() {
+  const ev = [...items]
+    .sort((a, b) => +new Date(b.updated_at) - +new Date(a.updated_at))
+    .slice(0, 30)
+    .map((i) => {
+      const who = nameOf(i.updated_by || i.created_by);
+      const isNew = Math.abs(+new Date(i.updated_at) - +new Date(i.created_at)) < 3000;
+      const target = i.assigned_to === i.created_by ? "(pra si)" : `pra ${nameOf(i.assigned_to) === "Você" ? "você" : nameOf(i.assigned_to)}`;
+      const verb = i.status === "done" ? "concluiu" : isNew ? `criou ${target}` : i.status === "active" ? "aceitou" : "atualizou";
+      const when = new Date(i.updated_at).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+      return `<li class="feed-li" data-id="${esc(i.id)}"><span class="avatar sm">${esc(initial(who))}</span>
+        <div><b>${esc(who)}</b> ${esc(verb)} <i>${esc(i.title)}</i><small>${when}</small></div></li>`;
+    })
+    .join("");
+  openSheet("feed", `<h3>Atividade do casal</h3><ul class="list">${ev || '<li class="empty">Nada por aqui ainda.</li>'}</ul>`);
+  body.querySelectorAll<HTMLLIElement>("li[data-id]").forEach((li) =>
+    li.addEventListener("click", () => {
+      const i = items.find((x) => x.id === li.dataset.id);
+      if (i && i.status !== "done") openItem(i.id);
     }),
   );
 }
 
 /* ---------- criar ---------- */
 interface Draft {
+  kind: "task" | "mission";
+  forPartner: boolean;
   title: string;
   note: string;
   category: string;
   reward: string;
+  due: string;
   lat?: number;
   lng?: number;
   place: string;
 }
-let draft: Draft = { title: "", note: "", category: "cafe", reward: REWARDS[0], place: "" };
+const emptyDraft = (): Draft => ({
+  kind: "task",
+  forPartner: true,
+  title: "",
+  note: "",
+  category: "lembrar",
+  reward: REWARDS[0],
+  due: "",
+  place: "",
+});
+let draft = emptyDraft();
 let pickMode = false;
 let draftMarker: L.Marker | null = null;
 
+function readForm() {
+  const g = (id: string) => (document.getElementById(id) as HTMLInputElement | null)?.value;
+  draft.title = g("f-title") ?? draft.title;
+  draft.note = g("f-note") ?? draft.note;
+  draft.due = g("f-due") ?? draft.due;
+}
+
 function showCreate() {
+  const toPartner = draft.forPartner && linked;
   const cats = Object.entries(CATEGORIES)
-    .map(
-      ([k, v]) =>
-        `<button type="button" class="chip ${draft.category === k ? "on" : ""}" data-cat="${k}">${v.icon} ${v.label}</button>`,
-    )
+    .map(([k, v]) => `<button type="button" class="chip ${draft.category === k ? "on" : ""}" data-cat="${k}">${v.icon} ${v.label}</button>`)
     .join("");
   const rewards = REWARDS.map(
     (r) => `<button type="button" class="chip ${draft.reward === r ? "on" : ""}" data-rw="${esc(r)}">${esc(r)}</button>`,
   ).join("");
-  openSheet(`
-    <h3>Nova missão</h3>
-    <label>Missão<input id="f-title" maxlength="80" placeholder="Ex.: Traga um café pra mim" value="${esc(draft.title)}"></label>
-    <label>Detalhes<textarea id="f-note" maxlength="300" rows="2" placeholder="Um café gelado, por favor. Estou com muito sono.">${esc(draft.note)}</textarea></label>
+  const minDue = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+  openSheet(
+    "create",
+    `<h3>Nova ${draft.kind === "mission" ? "missão" : "tarefa"}</h3>
+    <div class="seg">
+      <button data-kind="task" class="${draft.kind === "task" ? "on" : ""}">📝 Tarefa</button>
+      <button data-kind="mission" class="${draft.kind === "mission" ? "on" : ""}">🗺 Missão no mapa</button>
+    </div>
+    <div class="lbl">Para quem</div>
+    <div class="seg">
+      <button data-for="1" class="${toPartner ? "on" : ""}" ${linked ? "" : "disabled"}>❤ ${esc(linked ? partnerName() : "Vincule o casal")}</button>
+      <button data-for="0" class="${!toPartner ? "on" : ""}">Pra mim</button>
+    </div>
+    <label>${draft.kind === "mission" ? "Missão" : "Tarefa"}<input id="f-title" maxlength="80" placeholder="${draft.kind === "mission" ? "Ex.: Traga um café pra mim" : "Ex.: Pagar a conta de luz"}" value="${esc(draft.title)}"></label>
+    <label>Detalhes<textarea id="f-note" maxlength="300" rows="2" placeholder="${draft.kind === "mission" ? "Um café gelado, por favor. Estou com muito sono." : "Opcional"}">${esc(draft.note)}</textarea></label>
+    <label>Prazo ${draft.kind === "task" ? "(ativa os lembretes)" : "(opcional)"}<input id="f-due" type="datetime-local" min="${minDue}" value="${esc(draft.due)}"></label>
+    <p class="hint">⏰ Lembretes: 1× por dia nos 5 dias antes · de 2 em 2h no dia · de 15 em 15 min na última hora.</p>
     <div class="lbl">Tipo</div>
     <div class="chips">${cats}</div>
-    <div class="lbl">Local</div>
+    <div class="lbl">Local ${draft.kind === "task" ? "(opcional)" : ""}</div>
     <div class="loc-box">
-      <div id="loc-label" class="${draft.lat ? "ok" : ""}">${draft.lat ? "📍 " + esc(draft.place) : "Nenhum local escolhido"}</div>
+      <div id="loc-label" class="${draft.lat !== undefined ? "ok" : ""}">${draft.lat !== undefined ? "📍 " + esc(draft.place) : "Nenhum local escolhido"}</div>
       <div class="row">
         <button type="button" class="btn ghost sm" id="b-pick">🗺 Marcar no mapa</button>
         <button type="button" class="btn ghost sm" id="b-here">◎ Onde estou</button>
+        ${draft.lat !== undefined ? '<button type="button" class="btn ghost sm icon" id="b-noloc" aria-label="Tirar local">✕</button>' : ""}
       </div>
       <div class="search">
         <input id="f-search" placeholder="Buscar endereço em Criciúma ou Içara…" autocomplete="off">
         <ul id="search-res"></ul>
       </div>
     </div>
-    <div class="lbl">Recompensa</div>
+    ${
+      toPartner
+        ? `<div class="lbl">Recompensa</div>
     <div class="chips">${rewards}</div>
-    <input id="f-reward" maxlength="60" placeholder="ou escreva outra recompensa" value="${REWARDS.includes(draft.reward) ? "" : esc(draft.reward)}">
-    <button class="btn primary block" id="b-send">Enviar missão 🚀</button>
-  `);
-  body.dataset.view = "create";
+    <input id="f-reward" class="free" maxlength="60" placeholder="ou escreva outra recompensa" value="${REWARDS.includes(draft.reward) ? "" : esc(draft.reward)}">`
+        : ""
+    }
+    <button class="btn primary block" id="b-send">${toPartner ? `Enviar pra ${esc(partnerName())} 🚀` : "Salvar"}</button>`,
+  );
 
-  const title = $<HTMLInputElement>("#f-title");
-  const note = $<HTMLTextAreaElement>("#f-note");
-  title.oninput = () => (draft.title = title.value);
-  note.oninput = () => (draft.note = note.value);
+  body.querySelectorAll<HTMLButtonElement>("[data-kind]").forEach((b) =>
+    b.addEventListener("click", () => {
+      readForm();
+      draft.kind = b.dataset.kind as Draft["kind"];
+      if (draft.kind === "mission" && draft.category === "lembrar") draft.category = "cafe";
+      showCreate();
+    }),
+  );
+  body.querySelectorAll<HTMLButtonElement>("[data-for]").forEach((b) =>
+    b.addEventListener("click", () => {
+      readForm();
+      draft.forPartner = b.dataset.for === "1";
+      showCreate();
+    }),
+  );
   body.querySelectorAll<HTMLButtonElement>("[data-cat]").forEach((b) =>
     b.addEventListener("click", () => {
       draft.category = b.dataset.cat!;
       body.querySelectorAll("[data-cat]").forEach((x) => x.classList.toggle("on", x === b));
     }),
   );
-  const rwInput = $<HTMLInputElement>("#f-reward");
+  const rwInput = document.getElementById("f-reward") as HTMLInputElement | null;
   body.querySelectorAll<HTMLButtonElement>("[data-rw]").forEach((b) =>
     b.addEventListener("click", () => {
       draft.reward = b.dataset.rw!;
-      rwInput.value = "";
+      if (rwInput) rwInput.value = "";
       body.querySelectorAll("[data-rw]").forEach((x) => x.classList.toggle("on", x === b));
     }),
   );
-  rwInput.oninput = () => {
-    draft.reward = rwInput.value || REWARDS[0];
-    body.querySelectorAll("[data-rw]").forEach((x) => x.classList.toggle("on", !rwInput.value && (x as HTMLElement).dataset.rw === draft.reward));
-  };
-
+  if (rwInput)
+    rwInput.oninput = () => {
+      draft.reward = rwInput.value || REWARDS[0];
+      body.querySelectorAll<HTMLElement>("[data-rw]").forEach((x) => x.classList.toggle("on", !rwInput.value && x.dataset.rw === draft.reward));
+    };
   $("#b-pick").onclick = startPick;
   $("#b-here").onclick = () => {
-    if (!me) return toast("Ainda buscando sua localização…");
-    setDraftLocation(me.lat, me.lng);
+    if (!pos) return toast("Ainda buscando sua localização…");
+    readForm();
+    setDraftLocation(pos.lat, pos.lng);
   };
-
+  document.getElementById("b-noloc")?.addEventListener("click", () => {
+    readForm();
+    draft.lat = draft.lng = undefined;
+    draft.place = "";
+    draftMarker?.remove();
+    showCreate();
+  });
   let t: number | undefined;
   const search = $<HTMLInputElement>("#f-search");
   search.oninput = () => {
     clearTimeout(t);
     t = window.setTimeout(() => doSearch(search.value), 450);
   };
-
   $("#b-send").onclick = sendDraft;
 }
 
 async function doSearch(q: string) {
-  const ul = $("#search-res");
+  const ul = document.getElementById("search-res");
   if (!ul) return;
-  if (q.trim().length < 3) {
-    ul.innerHTML = "";
-    return;
-  }
+  if (q.trim().length < 3) return void (ul.innerHTML = "");
   ul.innerHTML = '<li class="muted">Buscando…</li>';
   try {
     const url =
       "https://nominatim.openstreetmap.org/search?format=jsonv2&limit=6&bounded=1&accept-language=pt-BR" +
       `&viewbox=${REGION.west},${REGION.north},${REGION.east},${REGION.south}&q=${encodeURIComponent(q)}`;
-    const res: Array<{ lat: string; lon: string; display_name: string; name?: string }> = await (
-      await fetch(url)
-    ).json();
-    if (!res.length) {
-      ul.innerHTML = '<li class="muted">Nada encontrado. Tente marcar no mapa.</li>';
-      return;
-    }
+    const res: Array<{ lat: string; lon: string; display_name: string; name?: string }> = await (await fetch(url)).json();
+    if (!res.length) return void (ul.innerHTML = '<li class="muted">Nada encontrado. Tente marcar no mapa.</li>');
     ul.innerHTML = res
       .map(
         (r, i) =>
@@ -490,9 +749,8 @@ async function doSearch(q: string) {
     ul.querySelectorAll<HTMLLIElement>("li[data-i]").forEach((li) =>
       li.addEventListener("click", () => {
         const r = res[+li.dataset.i!];
-        const label = r.name || r.display_name.split(",").slice(0, 2).join(",");
-        setDraftLocation(+r.lat, +r.lon, label);
-        ul.innerHTML = "";
+        readForm();
+        setDraftLocation(+r.lat, +r.lon, r.name || r.display_name.split(",").slice(0, 2).join(","));
       }),
     );
   } catch {
@@ -501,8 +759,7 @@ async function doSearch(q: string) {
 }
 
 function startPick() {
-  draft.title = $<HTMLInputElement>("#f-title")?.value ?? draft.title;
-  draft.note = $<HTMLTextAreaElement>("#f-note")?.value ?? draft.note;
+  readForm();
   closeSheet();
   pickMode = true;
   $("#pick-banner").classList.remove("hidden");
@@ -520,43 +777,32 @@ $("#pick-cancel").onclick = () => {
 map.on("click", (e: L.LeafletMouseEvent) => {
   if (!pickMode) return;
   endPick();
-  setDraftLocation(e.latlng.lat, e.latlng.lng);
   showCreate();
+  setDraftLocation(e.latlng.lat, e.latlng.lng);
 });
 
 async function setDraftLocation(lat: number, lng: number, label?: string) {
-  if (!bounds.contains([lat, lng])) {
-    toast("Escolha um local dentro de Criciúma ou Içara");
-    return;
-  }
+  if (!bounds.contains([lat, lng])) return toast("Escolha um local dentro de Criciúma ou Içara");
   draft.lat = lat;
   draft.lng = lng;
   draft.place = label || "Buscando endereço…";
-  if (draftMarker) draftMarker.remove();
+  draftMarker?.remove();
   draftMarker = L.marker([lat, lng], {
     icon: L.divIcon({ className: "", iconSize: [30, 30], iconAnchor: [15, 30], html: '<div class="draft-pin">✚</div>' }),
     interactive: false,
   }).addTo(map);
-  updateLocLabel();
+  if (body.dataset.view === "create") showCreate();
   if (!label) {
     draft.place = await reverseGeocode(lat, lng);
-    updateLocLabel();
-  }
-}
-function updateLocLabel() {
-  const el = document.getElementById("loc-label");
-  if (el) {
-    el.textContent = "📍 " + draft.place;
-    el.classList.add("ok");
+    const el = document.getElementById("loc-label");
+    if (el) el.textContent = "📍 " + draft.place;
   }
 }
 
 async function reverseGeocode(lat: number, lng: number) {
   try {
     const r = await (
-      await fetch(
-        `https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=18&accept-language=pt-BR&lat=${lat}&lon=${lng}`,
-      )
+      await fetch(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=18&accept-language=pt-BR&lat=${lat}&lon=${lng}`)
     ).json();
     const a = r.address || {};
     const street = a.road || a.pedestrian || a.neighbourhood || "";
@@ -570,153 +816,147 @@ async function reverseGeocode(lat: number, lng: number) {
 }
 
 async function sendDraft() {
-  draft.title = $<HTMLInputElement>("#f-title").value.trim();
-  draft.note = $<HTMLTextAreaElement>("#f-note").value.trim();
-  if (!draft.title) return toast("Dê um nome para a missão");
-  if (draft.lat === undefined || draft.lng === undefined) return toast("Escolha o local da missão");
-  if (!profile.name) {
-    toast("Coloque seu nome no Perfil primeiro");
-    return showProfile();
-  }
-  const m: Mission = {
-    id: uid(),
-    title: draft.title,
-    note: draft.note,
-    category: draft.category,
-    lat: draft.lat,
-    lng: draft.lng,
-    place: draft.place,
-    reward: draft.reward,
-    from: profile.name,
-    createdAt: Date.now(),
-    status: "pending",
-    origin: "sent",
-  };
-  missions.push(m);
-  persist();
-  draft = { title: "", note: "", category: "cafe", reward: REWARDS[0], place: "" };
+  readForm();
+  if (!me) return;
+  const title = draft.title.trim();
+  if (!title) return toast("Dê um nome para a tarefa");
+  if (draft.kind === "mission" && draft.lat === undefined) return toast("Missão no mapa precisa de um local");
+  const toPartner = draft.forPartner && linked && partner;
+  const dueIso = draft.due ? new Date(draft.due).toISOString() : null;
+  if (dueIso && +new Date(dueIso) < Date.now()) return toast("O prazo já passou");
+  const btn = $<HTMLButtonElement>("#b-send");
+  btn.disabled = true;
+  const { data, error } = await sb
+    .from("items")
+    .insert({
+      kind: draft.kind,
+      assigned_to: toPartner ? partner!.id : me.id,
+      title,
+      note: draft.note.trim(),
+      category: draft.category,
+      lat: draft.lat ?? null,
+      lng: draft.lng ?? null,
+      place: draft.lat !== undefined ? draft.place : "",
+      reward: toPartner ? draft.reward : "",
+      due_at: dueIso,
+    })
+    .select()
+    .single();
+  btn.disabled = false;
+  if (error) return toast("Não foi possível enviar. Verifique a internet.");
+  const it = data as Item;
+  items = [it, ...items.filter((i) => i.id !== it.id)];
+  draft = emptyDraft();
   draftMarker?.remove();
   draftMarker = null;
   closeSheet();
-  renderMarkers();
-  await shareMission(m);
+  afterItemsChange();
+  toast(toPartner ? `Enviado pra ${partnerName()} 🚀` : "Salvo ✓");
+  if (dueIso && !toPartner) ensureNotifPermission();
 }
 
-async function shareMission(m: Mission) {
-  const cat = CATEGORIES[m.category] ?? CATEGORIES.outro;
-  const to = profile.partner ? `, ${profile.partner}` : "";
-  await shareText(
-    `🎯 NOVA MISSÃO${to}!\n${cat.icon} ${m.title.toUpperCase()}\n${m.note ? m.note + "\n" : ""}📍 ${m.place}\n❤ ${m.reward}\n\nAbra o app Missões a Dois → Receber e cole:\n${encodeMission(m)}`,
-  );
-}
+/* ---------- casal / perfil ---------- */
+async function showProfile() {
+  const doneByMe = items.filter((i) => forMe(i) && i.status === "done" && i.created_by !== me?.id).length;
+  const doneByPartner = items.filter((i) => i.assigned_to === partner?.id && i.status === "done").length;
+  const pts = doneByMe * POINTS;
+  const rank = pts >= 2000 ? "Lenda do Bairro" : pts >= 1000 ? "Parceiro(a) de Elite" : pts >= 500 ? "Amor Confiável" : pts >= 200 ? "Recruta Dedicado(a)" : "Novato(a)";
+  const perm = await notifPermission();
+  const exact = await exactAlarms();
+  const coupleBox = linked
+    ? `<div class="couple linked"><span class="avatar">${esc(initial(partnerName()))}</span><div><b>${esc(partnerName())}</b><small>@${esc(partner!.username)} · vinculados ❤</small></div>
+       <button class="btn ghost sm" id="c-unlink">Desvincular</button></div>`
+    : `${invites
+        .map(
+          (v) =>
+            `<div class="couple invite"><span class="avatar">${esc(initial(v.display_name || v.username))}</span><div><b>${esc(v.display_name || v.username)}</b><small>@${esc(v.username)} quer vincular com você</small></div>
+             <button class="btn primary sm" data-accept="${esc(v.username)}">Aceitar</button></div>`,
+        )
+        .join("")}
+      ${partner && !linked ? `<p class="muted">⏳ Esperando <b>@${esc(partner.username)}</b> adicionar você (<b>@${esc(me!.username)}</b>) de volta.</p>` : ""}
+      ${!partner && !invites.length ? `<p class="muted">Vincule com o usuário do seu amor para um ver as tarefas do outro. Seu usuário é <b>@${esc(me?.username || "")}</b>.</p>` : ""}
+      <label>Usuário do seu amor<input id="c-user" maxlength="20" autocapitalize="none" placeholder="ex.: lucas" value="${esc(partner?.username || "")}"></label>
+      <button class="btn primary block" id="c-link">Vincular</button>`;
 
-/* ---------- receber ---------- */
-function showImport() {
-  openSheet(`
-    <h3>Receber</h3>
-    <p class="muted">Cole aqui a mensagem que você recebeu no WhatsApp (missão nova ou aviso de missão cumprida).</p>
-    <textarea id="f-code" rows="4" placeholder="Cole a mensagem inteira aqui…"></textarea>
-    <div class="row">
-      <button class="btn ghost" id="b-paste">Colar</button>
-      <button class="btn primary" id="b-import">Receber</button>
-    </div>`);
-  body.dataset.view = "import";
-  const ta = $<HTMLTextAreaElement>("#f-code");
-  $("#b-paste").onclick = async () => {
-    try {
-      ta.value = await navigator.clipboard.readText();
-    } catch {
-      toast("Segure no campo e toque em Colar");
-    }
-  };
-  $("#b-import").onclick = () => {
-    if (importText(ta.value)) closeSheet();
-  };
-}
-
-function importText(text: string): boolean {
-  const d = decodeAny(text);
-  if (!d) {
-    toast("Não achei nenhum código de missão nesse texto");
-    return false;
-  }
-  if (d.kind === "done") {
-    const m = missions.find((x) => x.id === d.id && x.origin === "sent");
-    if (!m) {
-      toast("Essa missão não foi enviada deste celular");
-      return false;
-    }
-    if (m.status !== "done") {
-      m.status = "done";
-      m.doneAt = d.doneAt;
-      persist();
-      renderMarkers();
-      if (activeId === m.id) activeId = null;
-      renderActive();
-    }
-    chime([523, 659, 784]);
-    toast(`✅ ${d.by || "Seu amor"} cumpriu: ${m.title}`);
-    return true;
-  }
-  const existing = missions.find((x) => x.id === d.mission.id);
-  if (existing) {
-    toast(existing.origin === "sent" ? "Essa missão foi você que mandou 😉" : "Você já recebeu essa missão");
-    openMission(existing.id);
-    return true;
-  }
-  missions.push(d.mission);
-  persist();
-  buzz(true);
-  chime([440, 660, 880]);
-  openMission(d.mission.id);
-  return true;
-}
-
-/* ---------- perfil ---------- */
-function showProfile(onboarding = false) {
-  const done = missions.filter((m) => m.status === "done" && m.origin === "received").length;
-  const sentDone = missions.filter((m) => m.status === "done" && m.origin === "sent").length;
-  const rank =
-    profile.points >= 2000 ? "Lenda do Bairro" : profile.points >= 1000 ? "Parceiro de Elite" : profile.points >= 500 ? "Namorado Confiável" : profile.points >= 200 ? "Recruta Dedicado" : "Novato";
-  openSheet(`
-    <h3>${onboarding ? "Bem-vindo(a)!" : "Perfil"}</h3>
-    ${onboarding ? '<p class="muted">Transforme as tarefas do dia a dia em missões no mapa de Criciúma e Içara. Um manda, o outro cumpre — e ganha recompensa.</p>' : ""}
-    <label>Seu nome<input id="p-name" maxlength="40" value="${esc(profile.name)}" placeholder="Ex.: Jéssica"></label>
-    <label>Nome do seu amor<input id="p-partner" maxlength="40" value="${esc(profile.partner)}" placeholder="Ex.: Lucas"></label>
-    ${
-      onboarding
-        ? ""
-        : `<div class="stats">
-      <div><b>${profile.points}</b><small>pontos ❤</small></div>
-      <div><b>${done}</b><small>cumpridas</small></div>
-      <div><b>${sentDone}</b><small>que mandei e foram feitas</small></div>
+  openSheet(
+    "profile",
+    `<h3>Casal</h3>
+    <div class="me-row"><span class="avatar">${esc(initial(me?.display_name || me?.username || "?"))}</span>
+      <div><b>${esc(me?.display_name || "")}</b><small>@${esc(me?.username || "")}</small></div></div>
+    ${coupleBox}
+    <div class="stats">
+      <div><b>${pts}</b><small>meus pontos ❤</small></div>
+      <div><b>${doneByMe}</b><small>que cumpri</small></div>
+      <div><b>${doneByPartner}</b><small>que ${esc(partnerName())} cumpriu</small></div>
     </div>
-    <div class="rank">Patente: <b>${rank}</b></div>`
-    }
-    <button class="btn primary block" id="p-save">${onboarding ? "Começar" : "Salvar"}</button>
-    ${onboarding ? "" : '<button class="btn ghost danger block" id="p-reset">Apagar tudo deste celular</button>'}
-  `);
-  body.dataset.view = "profile";
-  $("#p-save").onclick = () => {
-    profile.name = $<HTMLInputElement>("#p-name").value.trim();
-    profile.partner = $<HTMLInputElement>("#p-partner").value.trim();
-    if (!profile.name) return toast("Digite seu nome");
-    saveProfile(profile);
-    closeSheet();
+    <div class="rank">Patente: <b>${rank}</b></div>
+    <div class="lbl">Notificações</div>
+    <div class="notif-box">
+      <div>${perm === "granted" ? "✅ Notificações ligadas" : "🔕 Notificações desligadas"}</div>
+      ${perm !== "granted" ? '<button class="btn primary sm" id="n-perm">Ativar notificações</button>' : ""}
+      ${native ? `<div>${exact ? "✅ Lembretes no horário exato" : "⚠ Lembretes podem atrasar"}</div>${exact ? "" : '<button class="btn ghost sm" id="n-exact">Permitir alarmes exatos</button>'}` : '<p class="hint">Na versão web os lembretes agendados só funcionam no app Android.</p>'}
+      <button class="btn ghost sm" id="n-test">Testar notificação</button>
+    </div>
+    <label>Seu nome<input id="p-name" maxlength="40" value="${esc(me?.display_name || "")}"></label>
+    <button class="btn ghost block" id="p-save">Salvar nome</button>
+    <button class="btn ghost danger block" id="p-out">Sair da conta</button>`,
+  );
+
+  document.getElementById("c-link")?.addEventListener("click", async () => {
+    const u = $<HTMLInputElement>("#c-user").value.trim().toLowerCase();
+    if (!u) return toast("Digite o usuário");
+    await linkWith(u);
+  });
+  body.querySelectorAll<HTMLButtonElement>("[data-accept]").forEach((b) => b.addEventListener("click", () => linkWith(b.dataset.accept!)));
+  document.getElementById("c-unlink")?.addEventListener("click", async () => {
+    if (!confirm(`Desvincular de ${partnerName()}?`)) return;
+    await sb.rpc("unlink_partner");
+    await loadProfiles();
+    showProfile();
+  });
+  document.getElementById("n-perm")?.addEventListener("click", async () => {
+    await notifPermission(true);
+    showProfile();
+  });
+  document.getElementById("n-exact")?.addEventListener("click", () => exactAlarms(true));
+  $("#n-test").onclick = async () => {
+    await ensureNotifPermission();
+    notifyNow("💞 Missões a Dois", "As notificações estão funcionando!");
+  };
+  $("#p-save").onclick = async () => {
+    const n = $<HTMLInputElement>("#p-name").value.trim();
+    if (!n || !me) return;
+    const { error } = await sb.from("profiles").update({ display_name: n }).eq("id", me.id);
+    if (error) return toast("Não foi possível salvar");
+    me.display_name = n;
     toast("Salvo ✓");
   };
-  $("#p-reset")?.addEventListener("click", () => {
-    if (!confirm("Apagar todas as missões e pontos deste celular?")) return;
-    missions = [];
-    profile.points = 0;
-    profile.done = 0;
-    persist();
-    saveProfile(profile);
-    activeId = null;
-    renderMarkers();
-    renderActive();
-    closeSheet();
-  });
+  $("#p-out").onclick = logout;
+}
+
+async function linkWith(username: string) {
+  const { data, error } = await sb.rpc("link_partner", { p_username: username });
+  if (error) return toast("Erro ao vincular");
+  const msg: Record<string, string> = {
+    not_found: "Usuário não encontrado",
+    self: "Esse é você 😅",
+    waiting: `Pedido feito! Agora @${username} precisa adicionar você.`,
+    linked: "Vinculados! ❤",
+  };
+  toast(msg[data as string] || "Ok");
+  if (data === "linked") {
+    chime([523, 659, 784]);
+    buzz(true);
+  }
+  await loadProfiles();
+  await loadItems();
+  showProfile();
+}
+
+async function ensureNotifPermission() {
+  const p = await notifPermission();
+  if (p !== "granted") await notifPermission(true);
+  if (native && !(await exactAlarms())) toast("Dica: em Casal, permita 'alarmes exatos' para lembretes no horário certo");
 }
 
 /* ================= utilidades ================= */
@@ -726,41 +966,16 @@ function toast(msg: string) {
   t.textContent = msg;
   t.classList.remove("hidden");
   clearTimeout(toastTimer);
-  toastTimer = window.setTimeout(() => t.classList.add("hidden"), 3200);
+  toastTimer = window.setTimeout(() => t.classList.add("hidden"), 3400);
 }
-
-async function shareText(text: string) {
-  try {
-    if (Capacitor.isNativePlatform()) {
-      await Share.share({ title: "Missões a Dois", text, dialogTitle: "Enviar pelo…" });
-      return;
-    }
-    if (navigator.share) {
-      await navigator.share({ text });
-      return;
-    }
-  } catch (e) {
-    if ((e as Error)?.name === "AbortError" || /cancel/i.test(String((e as Error)?.message))) return;
-  }
-  try {
-    await navigator.clipboard.writeText(text);
-    toast("Copiado! Cole no WhatsApp 📋");
-  } catch {
-    prompt("Copie e envie:", text);
-  }
-}
-
 function openExternal(url: string) {
-  // no app Android, navegar para um link externo abre o Google Maps / navegador
-  if (Capacitor.isNativePlatform()) location.href = url;
+  if (native) location.href = url;
   else window.open(url, "_blank");
 }
-
 function buzz(strong = false) {
-  if (Capacitor.isNativePlatform()) Haptics.impact({ style: strong ? ImpactStyle.Heavy : ImpactStyle.Light }).catch(() => {});
+  if (native) Haptics.impact({ style: strong ? ImpactStyle.Heavy : ImpactStyle.Light }).catch(() => {});
   else navigator.vibrate?.(strong ? [60, 40, 120] : 30);
 }
-
 let actx: AudioContext | null = null;
 function chime(freqs: number[]) {
   try {
@@ -782,9 +997,8 @@ function chime(freqs: number[]) {
   } catch {}
 }
 
-/* ================= botões flutuantes ================= */
 $("#btn-locate").onclick = () => {
-  if (me) map.flyTo([me.lat, me.lng], 16, { duration: 0.6 });
+  if (pos) map.flyTo([pos.lat, pos.lng], 16, { duration: 0.6 });
   else toast("Buscando sua localização…");
 };
 $("#btn-city").onclick = () => {
@@ -795,17 +1009,44 @@ $("#btn-city").onclick = () => {
 };
 
 /* ================= início ================= */
-renderMarkers();
-renderActive();
-startGeo();
-
-// link com código no endereço (#MAD1.xxx)
-if (location.hash.includes("MAD")) {
-  importText(decodeURIComponent(location.hash));
-  history.replaceState(null, "", location.pathname);
+let started = false;
+async function enterApp() {
+  $("#auth").classList.add("hidden");
+  $("#app").classList.remove("hidden");
+  map.invalidateSize();
+  await loadProfiles();
+  await loadItems();
+  subscribe();
+  tellRunner("seen", {});
+  if (!started) {
+    started = true;
+    startGeo();
+    await setupNotifications();
+    setTimeout(() => ensureNotifPermission(), 1500);
+  }
+  if (invites.length) toast("Você tem um convite de casal! Toque em Casal ❤");
+  else if (!linked) setTimeout(() => showProfile(), 400);
 }
-if (!profile.name) showProfile(true);
 
-if ("serviceWorker" in navigator && !Capacitor.isNativePlatform() && location.protocol === "https:") {
+if (native) {
+  App.addListener("resume", async () => {
+    if (!me) return;
+    await loadProfiles();
+    await loadItems();
+    tellRunner("seen", {});
+  });
+  LocalNotifications.addListener("localNotificationActionPerformed", (a) => {
+    const id = a.notification.extra?.itemId;
+    if (id) setTimeout(() => openItem(id), 600);
+  });
+}
+
+(async () => {
+  const { data } = await sb.auth.getSession();
+  if (data.session) await enterApp();
+  else showAuth();
+})();
+
+if ("serviceWorker" in navigator && !native && location.protocol === "https:") {
   navigator.serviceWorker.register("./sw.js").catch(() => {});
 }

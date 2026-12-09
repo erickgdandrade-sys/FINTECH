@@ -5,20 +5,33 @@ marcador no mapa de **Criciúma e Içara (SC)**, objetivo, distância ao vivo e 
 
 ## Como funciona
 
-1. Cada um instala o app e coloca o nome no **Perfil**.
-2. Quem pede toca em **Nova missão**: escreve a missão (ex.: *Traga um café pra mim*),
-   escolhe o tipo, marca o local no mapa (ou busca o endereço / usa "onde estou")
-   e a recompensa.
-3. **Enviar missão** abre o compartilhamento do Android — manda pelo WhatsApp.
-4. Quem recebe copia a mensagem, abre o app → **Receber** → cola. A missão aparece no mapa
-   com o aviso **NOVA MISSÃO**.
-5. **Aceitar missão** mostra a distância ao vivo e a linha até o local; **Rota ↗** abre o
-   Google Maps. Chegando a ~120 m o celular vibra e o botão **Concluir** acende.
-6. Missão cumprida = **+100 pontos ❤** e uma tela de comemoração. **Avisar** manda o
-   código de volta; ao colar em **Receber**, a missão fica como cumprida no celular de quem pediu.
+1. Cada um cria a conta com **usuário e senha** (aba Criar conta).
+2. Em **Casal**, digita o usuário do outro. Quando os dois se adicionam, ficam vinculados ❤.
+3. **Nova** cria uma **tarefa** (ex.: pagar a conta de luz) ou uma **missão no mapa**
+   (ex.: trazer um café, com local marcado em Criciúma/Içara), pra você ou pro seu amor,
+   com prazo, tipo e recompensa.
+4. Tudo é sincronizado na hora: o outro recebe notificação, vê o card **NOVA MISSÃO**
+   no mapa e a tarefa na lista. Aceitar, concluir e cancelar também avisam o outro.
+   A aba **Atividade** mostra o histórico do casal.
+5. Missão aceita mostra distância ao vivo e a linha até o local; **Rota ↗** abre o Google
+   Maps. A ~120 m o celular vibra e libera o **Concluir**. Cumprir = +100 pontos ❤.
 
-Não tem servidor nem login: as missões viajam dentro do próprio texto da mensagem
-(códigos `MAD1.…` e `MADOK.…`) e ficam salvas no celular.
+### Lembretes de tarefas com prazo
+
+Agendados no próprio celular (funcionam com o app fechado e sem internet):
+
+- **5 dias antes até a véspera:** 1 lembrete por dia, às 09:00
+- **No dia:** de 2 em 2 horas (08h, 10h, 12h…) até 1h antes
+- **Última hora:** de 15 em 15 minutos (60, 45, 30, 15 min) e na hora
+
+Para chegarem no minuto certo, permita "alarmes exatos" (aba Casal → Notificações).
+
+### Avisos com o app fechado
+
+Sem Firebase: um serviço em segundo plano confere a cada ~15 min o que o outro fez e
+mostra a notificação. O Android pode atrasar esse intervalo para economizar bateria. Se o
+celular for muito agressivo nisso (Xiaomi, Samsung…), desligue a otimização de bateria
+para o app. Com o app aberto, os avisos chegam na hora.
 
 ## Baixar o APK
 
@@ -41,6 +54,7 @@ npm run android:open   # abre no Android Studio (Run ▶ para instalar no celula
 ## Stack
 
 - Vite + TypeScript, sem framework
-- Leaflet com mapa OpenStreetMap/CARTO, travado na região de Criciúma + Içara
+- Supabase (login, banco, tempo real) — ver `supabase/`
+- Leaflet com mapa OpenStreetMap, travado na região de Criciúma + Içara
 - Busca de endereço: Nominatim (OpenStreetMap)
-- Capacitor 9 (Android): geolocalização, compartilhamento e vibração
+- Capacitor 9 (Android): geolocalização, notificações locais, serviço em 2º plano e vibração

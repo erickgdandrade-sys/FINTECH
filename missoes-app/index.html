@@ -3,47 +3,75 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
-    <meta name="theme-color" content="#0d1820" />
+    <meta name="theme-color" content="#1a1030" />
     <title>Missões a Dois</title>
     <link rel="icon" href="./icon.svg" />
     <link rel="manifest" href="./manifest.webmanifest" />
   </head>
   <body>
-    <div id="map"></div>
-
-    <!-- topo: missão ativa -->
-    <header id="hud">
-      <div class="brand"><span class="brand-dot"></span>MISSÕES <b>A DOIS</b></div>
-      <div id="score" class="score" title="Pontos de carinho">❤ <span>0</span></div>
-    </header>
-    <section id="active-card" class="mission-card hidden"></section>
-
-    <!-- modo escolher local -->
-    <div id="pick-banner" class="pick-banner hidden">
-      <span>Toque no mapa para marcar o local</span>
-      <button id="pick-cancel" class="chip">Cancelar</button>
-    </div>
-    <div id="crosshair" class="hidden"></div>
-
-    <!-- botões flutuantes -->
-    <div class="fabs">
-      <button id="btn-locate" class="fab small" aria-label="Minha localização">◎</button>
-      <button id="btn-city" class="fab small" aria-label="Trocar cidade">⇄</button>
-    </div>
-
-    <!-- barra inferior -->
-    <nav id="tabbar">
-      <button data-sheet="list" class="tab"><i>☰</i>Missões<em id="badge" class="hidden">0</em></button>
-      <button data-sheet="create" class="tab main"><i>＋</i>Nova missão</button>
-      <button data-sheet="import" class="tab"><i>⇣</i>Receber</button>
-      <button data-sheet="profile" class="tab"><i>☺</i>Perfil</button>
-    </nav>
-
-    <!-- folhas -->
-    <section id="sheet" class="sheet hidden" aria-modal="true">
-      <div class="sheet-handle"></div>
-      <div id="sheet-body"></div>
+    <!-- ============ LOGIN ============ -->
+    <section id="auth" class="auth hidden">
+      <div class="sky">
+        <div class="sun"></div>
+        <svg class="skyline" viewBox="0 0 400 120" preserveAspectRatio="none" aria-hidden="true">
+          <path d="M0 120V86h18V70h14v16h10V58h22v28h8V76h16V50h6v-8h4v8h8v36h12V66h20v20h10V40h26v46h8V72h18v14h12V56h14v30h10V80h20V62h16v24h10V70h14v50z" />
+        </svg>
+        <svg class="palm p1" viewBox="0 0 100 160" aria-hidden="true"><path d="M52 160c-2-40 0-80 6-112l4 1c-5 32-7 72-5 111zM58 50C44 36 22 34 4 44c18-4 34 0 48 12-16-4-34 2-44 18 14-10 30-14 46-10-10 6-18 18-18 32 8-14 18-24 24-28 2 8 10 20 22 24-8-10-12-22-12-30 12 4 26 14 30 28 0-18-14-32-30-38 14-2 30 2 40 10-8-14-26-22-44-18 10-8 26-10 38-6-14-10-34-8-46 6z"/></svg>
+        <svg class="palm p2" viewBox="0 0 100 160" aria-hidden="true"><path d="M52 160c-2-40 0-80 6-112l4 1c-5 32-7 72-5 111zM58 50C44 36 22 34 4 44c18-4 34 0 48 12-16-4-34 2-44 18 14-10 30-14 46-10-10 6-18 18-18 32 8-14 18-24 24-28 2 8 10 20 22 24-8-10-12-22-12-30 12 4 26 14 30 28 0-18-14-32-30-38 14-2 30 2 40 10-8-14-26-22-44-18 10-8 26-10 38-6-14-10-34-8-46 6z"/></svg>
+      </div>
+      <div class="auth-box">
+        <h1 class="logo"><span>MISSÕES</span><b>A DOIS</b></h1>
+        <p class="tagline">Criciúma · Içara</p>
+        <div class="seg auth-seg">
+          <button data-mode="login" class="on">Entrar</button>
+          <button data-mode="signup">Criar conta</button>
+        </div>
+        <form id="auth-form" autocomplete="on">
+          <input id="a-name" class="hidden" maxlength="40" placeholder="Seu nome (ex.: Jéssica)" autocomplete="name" />
+          <input id="a-user" maxlength="20" placeholder="Usuário" autocapitalize="none" autocomplete="username" required />
+          <input id="a-pass" type="password" maxlength="72" placeholder="Senha" autocomplete="current-password" required />
+          <button class="btn primary block" id="a-go" type="submit">Entrar</button>
+          <p id="a-err" class="err"></p>
+        </form>
+      </div>
     </section>
+
+    <!-- ============ APP ============ -->
+    <div id="app" class="hidden">
+      <div id="map"></div>
+
+      <header id="hud">
+        <div class="brand">MISSÕES <b>A DOIS</b></div>
+        <div class="hud-right">
+          <button id="couple-chip" class="couple-chip"></button>
+          <div id="score" class="score" title="Pontos de carinho">❤ <span>0</span></div>
+        </div>
+      </header>
+      <section id="active-card" class="mission-card hidden"></section>
+
+      <div id="pick-banner" class="pick-banner hidden">
+        <span>Toque no mapa para marcar o local</span>
+        <button id="pick-cancel" class="chip">Cancelar</button>
+      </div>
+
+      <div class="fabs">
+        <button id="btn-locate" class="fab" aria-label="Minha localização">◎</button>
+        <button id="btn-city" class="fab" aria-label="Trocar cidade">⇄</button>
+      </div>
+
+      <nav id="tabbar">
+        <button data-sheet="map" class="tab"><i>⌖</i>Mapa</button>
+        <button data-sheet="list" class="tab"><i>☰</i>Tarefas<em id="badge" class="hidden">0</em></button>
+        <button data-sheet="create" class="tab main"><i>＋</i>Nova</button>
+        <button data-sheet="feed" class="tab"><i>⚡</i>Atividade</button>
+        <button data-sheet="profile" class="tab"><i>♥</i>Casal</button>
+      </nav>
+
+      <section id="sheet" class="sheet hidden">
+        <div class="sheet-handle"></div>
+        <div id="sheet-body"></div>
+      </section>
+    </div>
 
     <div id="toast" class="toast hidden"></div>
     <div id="splash" class="splash hidden"></div>

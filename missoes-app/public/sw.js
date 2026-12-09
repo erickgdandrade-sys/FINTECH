@@ -7,7 +7,7 @@ self.addEventListener("fetch", (e) => {
   e.respondWith(
     fetch(req)
       .then((res) => {
-        if (res.ok && (new URL(req.url).origin === location.origin || req.url.includes("basemaps.cartocdn.com"))) {
+        if (res.ok && (new URL(req.url).origin === location.origin || req.url.includes("tile.openstreetmap.org"))) {
           const copy = res.clone();
           caches.open(CACHE).then((c) => c.put(req, copy));
         }

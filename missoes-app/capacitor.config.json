@@ -2,5 +2,19 @@
   "appId": "br.sc.missoesadois",
   "appName": "Missões a Dois",
   "webDir": "dist",
-  "android": { "backgroundColor": "#0d1820" }
+  "android": { "backgroundColor": "#1a1030" },
+  "plugins": {
+    "LocalNotifications": {
+      "smallIcon": "ic_stat_heart",
+      "iconColor": "#FF3D9A"
+    },
+    "BackgroundRunner": {
+      "label": "br.sc.missoesadois.bg",
+      "src": "runners/background.js",
+      "event": "checkIn",
+      "repeat": true,
+      "interval": 15,
+      "autoStart": true
+    }
+  }
 }
